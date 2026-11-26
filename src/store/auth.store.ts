@@ -26,7 +26,7 @@ import {
   lockVaultSession,
   rotateMasterPasswordKeys,
 } from '@/services/vault.service';
-import { decryptAndValidateBackup } from '@/services/import-export.service';
+import { decryptAndValidateBackup, inspectEncryptedBackupFile } from '@/services/import-export.service';
 import { deriveAuthVerifier, wrapKeysForWebAuthn } from '@/crypto/vault';
 import { recordEncryptedActivity } from '@/crypto/session';
 import { vaultRepository } from '@/db/repository';
@@ -46,7 +46,7 @@ interface AuthActions {
   signup: (displayName: string, masterPassword: string, replaceExisting?: boolean) => Promise<void>;
   login: (masterPassword: string) => Promise<void>;
   loginWithWebAuthn: (wrappingKey: CryptoKey) => Promise<void>;
-  restoreFromBackup: (rawBytes: Uint8Array, masterPassword: string) => Promise<void>;
+  restoreFromBackup: (rawBytes: Uint8Array, masterPassword: string, displayNameOverride?: string) => Promise<void>;
   logout: () => void;
   lockVault: () => void;
   verifyReauth: (masterPassword: string) => Promise<boolean>;
@@ -170,15 +170,46 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
     }
   },
 
-  restoreFromBackup: async (rawBytes, masterPassword) => {
+  restoreFromBackup: async (rawBytes, masterPassword, displayNameOverride) => {
     set({ isLoading: true, error: null });
     try {
       if (!masterPassword) {
-        throw new Error('Master password is required to decrypt this backup file.');
+        throw new Error('Master password is required to unlock this backup.');
       }
 
-      // Decrypt & verify backup strictly BEFORE touching local storage or authentication state
+      const info = inspectEncryptedBackupFile(rawBytes);
+
+      // If restoring an unencrypted legacy backup on a device that already has a vault,
+      // verify the existing master password before permitting restoration.
+      if (info.kind !== 'fortress-encrypted-v2') {
+        const existingAccount = await getAccount();
+        if (existingAccount?.authVerifier) {
+          const locked = await isAccountLocked();
+          if (locked) {
+            const waitMs = existingAccount.lockedUntil ? existingAccount.lockedUntil - Date.now() : 30000;
+            throw new Error(`Account locked. Try again in ${Math.max(1, Math.ceil(waitMs / 1000))} seconds.`);
+          }
+          const valid = await verifyAccountPassword(masterPassword);
+          if (!valid) {
+            const { attemptsLeft } = await recordFailedAttempt();
+            throw new Error(
+              attemptsLeft > 0
+                ? `Incorrect master password. ${attemptsLeft} attempts remaining.`
+                : 'Account locked due to too many failed attempts.'
+            );
+          }
+          await clearFailedAttempts();
+        } else if (masterPassword.length < 12) {
+          throw new Error('Please set a Master Password of at least 12 characters to protect this restored vault.');
+        }
+      }
+
+      // Decrypt & validate backup strictly BEFORE touching local storage or authentication state
       const backup = await decryptAndValidateBackup(rawBytes, masterPassword, DEFAULT_SETTINGS);
+
+      if (displayNameOverride?.trim()) {
+        backup.profile.displayName = displayNameOverride.trim();
+      }
 
       const restoredAccount = await restoreAccountFromBackup(
         backup.profile,

@@ -23,7 +23,7 @@ import { useAuthStore } from '@/store/auth.store'
 import { useUIStore } from '@/store/ui.store'
 import { scorePassword } from '@/crypto/generator'
 import { accountRepository } from '@/db/repository'
-import { inspectEncryptedBackupFile } from '@/services/import-export.service'
+import { inspectEncryptedBackupFile, type BackupKind } from '@/services/import-export.service'
 import { wipeBuffer } from '@/crypto/vault'
 import type { PasswordStrength } from '@/types'
 import { isWebAuthnSupported, authenticateBiometric } from '@/crypto/webauthn'
@@ -365,12 +365,15 @@ function NewVaultForm({ hasExistingLocalVault }: { hasExistingLocalVault: boolea
 // ─── Tab 2: Access Existing Vault (Backup Restore + Local Vault Unlock) ───────
 
 interface ParsedBackupPreview {
+  kind: BackupKind
   fileName: string
   fileSize: string
   exportedAt: string
   algorithm: string
   kdf: string
   kdfIterations: number
+  entryCount?: number
+  ownerName?: string
   file: File
 }
 
@@ -384,6 +387,7 @@ function ExistingVaultPanel({ hasLocalAccount }: { hasLocalAccount: boolean }) {
   // Backup restore state
   const [dragActive, setDragActive] = useState(false)
   const [parsedBackup, setParsedBackup] = useState<ParsedBackupPreview | null>(null)
+  const [backupOwnerName, setBackupOwnerName] = useState('')
   const [backupPassword, setBackupPassword] = useState('')
   const [showBackupPassword, setShowBackupPassword] = useState(false)
   const [backupError, setBackupError] = useState('')
@@ -443,14 +447,18 @@ function ExistingVaultPanel({ hasLocalAccount }: { hasLocalAccount: boolean }) {
       rawBytes = new Uint8Array(await file.arrayBuffer())
       const meta = inspectEncryptedBackupFile(rawBytes)
       setParsedBackup({
+        kind: meta.kind,
         fileName: file.name,
         fileSize: `${(file.size / 1024).toFixed(1)} KB`,
         exportedAt: meta.exportedAt ? new Date(meta.exportedAt).toLocaleString() : 'Unknown',
         algorithm: meta.algorithm,
         kdf: meta.kdf,
         kdfIterations: meta.kdfIterations,
+        entryCount: meta.entryCount,
+        ownerName: meta.ownerName,
         file,
       })
+      setBackupOwnerName(meta.ownerName || account?.displayName || '')
     } catch (err) {
       setBackupError((err as Error).message)
     } finally {
@@ -481,12 +489,13 @@ function ExistingVaultPanel({ hasLocalAccount }: { hasLocalAccount: boolean }) {
     }
 
     const pwd = backupPassword
+    const ownerName = backupOwnerName
     setBackupPassword('')
     let rawBytes: Uint8Array | null = null
 
     try {
       rawBytes = new Uint8Array(await parsedBackup.file.arrayBuffer())
-      await restoreFromBackup(rawBytes, pwd)
+      await restoreFromBackup(rawBytes, pwd, ownerName)
       toast({ type: 'success', title: 'Vault restored!', description: 'All entries and settings loaded securely.' })
     } catch (err) {
       setBackupError((err as Error).message)
@@ -656,12 +665,16 @@ function ExistingVaultPanel({ hasLocalAccount }: { hasLocalAccount: boolean }) {
 
                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-border/50 text-center">
                   <div className="p-2 rounded-xl bg-background/40 border border-border/40">
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground block">Cipher</span>
-                    <span className="text-xs font-bold text-primary">{parsedBackup.algorithm}</span>
+                    <span className="text-[10px] uppercase font-bold text-muted-foreground block">Format</span>
+                    <span className="text-xs font-bold text-primary truncate block">{parsedBackup.algorithm}</span>
                   </div>
                   <div className="p-2 rounded-xl bg-background/40 border border-border/40">
-                    <span className="text-[10px] uppercase font-bold text-muted-foreground block">KDF</span>
-                    <span className="text-xs font-bold text-foreground">PBKDF2-SHA512</span>
+                    <span className="text-[10px] uppercase font-bold text-muted-foreground block">
+                      {parsedBackup.entryCount !== undefined ? 'Entries' : 'KDF'}
+                    </span>
+                    <span className="text-xs font-bold text-foreground">
+                      {parsedBackup.entryCount !== undefined ? parsedBackup.entryCount : 'PBKDF2-SHA512'}
+                    </span>
                   </div>
                   <div className="p-2 rounded-xl bg-background/40 border border-border/40">
                     <span className="text-[10px] uppercase font-bold text-muted-foreground block">Iterations</span>
@@ -670,11 +683,36 @@ function ExistingVaultPanel({ hasLocalAccount }: { hasLocalAccount: boolean }) {
                 </div>
               </div>
 
+              {parsedBackup.kind !== 'fortress-encrypted-v2' && !hasLocalAccount && (
+                <div className="space-y-1.5">
+                  <label className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
+                    <User className="w-3.5 h-3.5 text-primary" />
+                    <span>Your Name</span>
+                  </label>
+                  <input
+                    type="text"
+                    value={backupOwnerName}
+                    onChange={e => setBackupOwnerName(e.target.value)}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
+                    placeholder="Enter your name (optional)"
+                    className="flex h-10 w-full rounded-xl border border-input bg-muted/30 px-3.5 py-2 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary/50"
+                  />
+                </div>
+              )}
+
               {/* Mandatory Master Password Gate */}
               <div className="space-y-1.5">
                 <label className="text-xs font-semibold text-foreground uppercase tracking-wider flex items-center gap-1.5">
                   <Lock className="w-3.5 h-3.5 text-primary" />
-                  <span>Master Password Required to Unlock <span className="text-destructive">*</span></span>
+                  <span>
+                    {parsedBackup.kind !== 'fortress-encrypted-v2' && !hasLocalAccount
+                      ? 'Set Master Password to Protect Restored Vault (12+ chars)'
+                      : 'Master Password Required to Unlock'}{' '}
+                    <span className="text-destructive">*</span>
+                  </span>
                 </label>
                 <div className="relative">
                   <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none" />

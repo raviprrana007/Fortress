@@ -257,35 +257,119 @@ function exportBitwardenJson(entries: VaultEntry[]): string {
 
 // ─── Full Vault Backup Restore (for Existing Vault Login) ─────────────────────
 
-export function inspectEncryptedBackupFile(rawBytes: Uint8Array): {
+export type BackupKind = 'fortress-encrypted-v2' | 'fortress-json' | 'bitwarden-json';
+
+export interface InspectedBackupInfo {
+  kind: BackupKind;
   exportedAt: string;
   algorithm: string;
   kdf: string;
   kdfIterations: number;
-} {
+  entryCount?: number;
+  ownerName?: string;
+}
+
+export function inspectEncryptedBackupFile(rawBytes: Uint8Array): InspectedBackupInfo {
   if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_IMPORT_BYTES) {
     throw new Error('Backup file is empty or exceeds 10 MB limit.');
   }
-  const parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as Partial<EncryptedExportEnvelope>;
-  if (
-    !parsed ||
-    typeof parsed !== 'object' ||
-    parsed.format !== 'fortress-encrypted-v2' ||
-    parsed.version !== 2 ||
-    parsed.algorithm !== 'AES-GCM-256' ||
-    parsed.kdf !== 'pbkdf2-sha512' ||
-    typeof parsed.salt !== 'string' ||
-    typeof parsed.iv !== 'string' ||
-    typeof parsed.blob !== 'string'
-  ) {
-    throw new Error('Invalid Fortress encrypted backup file. Please select a valid .json backup.');
+  const parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as Record<string, unknown>;
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid backup file. Root must be a JSON object.');
   }
-  return {
-    exportedAt: parsed.exportedAt || '',
-    algorithm: parsed.algorithm,
-    kdf: parsed.kdf,
-    kdfIterations: parsed.kdfIterations ?? 600_000,
-  };
+
+  // 1. Fortress v2 Encrypted Backup
+  if (
+    parsed.format === 'fortress-encrypted-v2' &&
+    parsed.version === 2 &&
+    parsed.algorithm === 'AES-GCM-256' &&
+    parsed.kdf === 'pbkdf2-sha512' &&
+    typeof parsed.salt === 'string' &&
+    typeof parsed.iv === 'string' &&
+    typeof parsed.blob === 'string'
+  ) {
+    return {
+      kind: 'fortress-encrypted-v2',
+      exportedAt: typeof parsed.exportedAt === 'string' ? parsed.exportedAt : '',
+      algorithm: parsed.algorithm,
+      kdf: parsed.kdf,
+      kdfIterations: typeof parsed.kdfIterations === 'number' ? parsed.kdfIterations : 600_000,
+    };
+  }
+
+  // 2. Older Fortress JSON Backup (v1 or v2 plaintext JSON)
+  if (Array.isArray(parsed.entries)) {
+    const profileObj = parsed.profile && typeof parsed.profile === 'object'
+      ? (parsed.profile as Record<string, unknown>)
+      : undefined;
+    return {
+      kind: 'fortress-json',
+      exportedAt: typeof parsed.exported_at === 'string' ? parsed.exported_at : '',
+      algorithm: 'Legacy JSON (v1)',
+      kdf: 'Will upgrade to PBKDF2-SHA512',
+      kdfIterations: 600_000,
+      entryCount: parsed.entries.length,
+      ownerName: profileObj && typeof profileObj.displayName === 'string' ? profileObj.displayName : undefined,
+    };
+  }
+
+  // 3. Bitwarden JSON Backup
+  if (Array.isArray(parsed.items)) {
+    if (parsed.encrypted === true) {
+      throw new Error('Encrypted Bitwarden JSON is not supported directly. Export unencrypted JSON or Fortress backup.');
+    }
+    return {
+      kind: 'bitwarden-json',
+      exportedAt: '',
+      algorithm: 'Bitwarden JSON',
+      kdf: 'Will encrypt with PBKDF2-SHA512',
+      kdfIterations: 600_000,
+      entryCount: parsed.items.length,
+    };
+  }
+
+  throw new Error('Unrecognized backup format. Please select a valid Fortress (.json) or Bitwarden (.json) backup.');
+}
+
+function sanitizeRestoredEntries(rawList: unknown[]): VaultEntry[] {
+  if (rawList.length > MAX_IMPORT_ENTRIES) {
+    throw new Error(`Backup exceeds maximum of ${MAX_IMPORT_ENTRIES} entries.`);
+  }
+
+  const sanitizedEntries: VaultEntry[] = [];
+  for (const raw of rawList) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+    const obj = raw as Record<string, unknown>;
+    const name = sanitizeText(obj.name, false, 256);
+    if (!name) continue;
+    const pwd = sanitizeSecret(obj.password, MAX_FIELD_LEN);
+    const safeUrl = typeof obj.url === 'string' && obj.url.trim()
+      ? (sanitizeSafeUrl(obj.url) ?? '')
+      : '';
+
+    sanitizedEntries.push({
+      id: typeof obj.id === 'string' && obj.id ? sanitizeText(obj.id, false, 128) : crypto.randomUUID(),
+      name,
+      username: sanitizeText(obj.username, false, 512),
+      email: sanitizeText(obj.email, false, 512),
+      password: pwd,
+      url: safeUrl,
+      notes: sanitizeText(obj.notes, true, MAX_FIELD_LEN),
+      category: sanitizeCategory(obj.category),
+      tags: sanitizeTags(obj.tags),
+      isFavorite: Boolean(obj.isFavorite),
+      customFields: sanitizeCustomFields(obj.customFields),
+      createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
+      updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
+      lastAccessedAt: typeof obj.lastAccessedAt === 'number' ? obj.lastAccessedAt : Date.now(),
+      passwordChangedAt: typeof obj.passwordChangedAt === 'number' ? obj.passwordChangedAt : Date.now(),
+      strength: scorePassword(pwd),
+      twoFactorSecret: typeof obj.twoFactorSecret === 'string'
+        ? sanitizeText(obj.twoFactorSecret, false, 512) || undefined
+        : undefined,
+    });
+  }
+  return sanitizedEntries;
 }
 
 export async function decryptAndValidateBackup(
@@ -293,6 +377,7 @@ export async function decryptAndValidateBackup(
   password: string,
   defaultSettings: UserSettings
 ): Promise<{
+  kind: BackupKind;
   entries: VaultEntry[];
   profile: { displayName: string; email: string; avatarColor?: string; createdAt?: number };
   settings: UserSettings;
@@ -306,64 +391,54 @@ export async function decryptAndValidateBackup(
 
   let content = new TextDecoder().decode(rawBytes);
   try {
-    const envelope = JSON.parse(content) as EncryptedExportEnvelope;
-    const decrypted = await decryptExportPayload<FortressBackupPayload>(envelope, password);
-    if (!decrypted || typeof decrypted !== 'object' || !Array.isArray(decrypted.entries)) {
-      throw new Error('Corrupted backup payload.');
-    }
-    if (decrypted.entries.length > MAX_IMPORT_ENTRIES) {
-      throw new Error(`Backup exceeds maximum of ${MAX_IMPORT_ENTRIES} entries.`);
-    }
+    const info = inspectEncryptedBackupFile(rawBytes);
 
-    const sanitizedEntries: VaultEntry[] = [];
-    for (const raw of decrypted.entries) {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
-      const obj = raw as unknown as Record<string, unknown>;
-      const name = sanitizeText(obj.name, false, 256);
-      if (!name) continue;
-      const pwd = sanitizeSecret(obj.password, MAX_FIELD_LEN);
-      const safeUrl = typeof obj.url === 'string' && obj.url.trim()
-        ? (sanitizeSafeUrl(obj.url) ?? '')
-        : '';
+    if (info.kind === 'fortress-encrypted-v2') {
+      const envelope = JSON.parse(content) as EncryptedExportEnvelope;
+      const decrypted = await decryptExportPayload<FortressBackupPayload>(envelope, password);
+      if (!decrypted || typeof decrypted !== 'object' || !Array.isArray(decrypted.entries)) {
+        throw new Error('Corrupted backup payload.');
+      }
 
-      sanitizedEntries.push({
-        id: typeof obj.id === 'string' && obj.id ? sanitizeText(obj.id, false, 128) : crypto.randomUUID(),
-        name,
-        username: sanitizeText(obj.username, false, 512),
-        email: sanitizeText(obj.email, false, 512),
-        password: pwd,
-        url: safeUrl,
-        notes: sanitizeText(obj.notes, true, MAX_FIELD_LEN),
-        category: sanitizeCategory(obj.category),
-        tags: sanitizeTags(obj.tags),
-        isFavorite: Boolean(obj.isFavorite),
-        customFields: sanitizeCustomFields(obj.customFields),
-        createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
-        updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
-        lastAccessedAt: typeof obj.lastAccessedAt === 'number' ? obj.lastAccessedAt : Date.now(),
-        passwordChangedAt: typeof obj.passwordChangedAt === 'number' ? obj.passwordChangedAt : Date.now(),
-        strength: scorePassword(pwd),
-        twoFactorSecret: typeof obj.twoFactorSecret === 'string'
-          ? sanitizeText(obj.twoFactorSecret, false, 512) || undefined
-          : undefined,
-      });
+      const sanitizedEntries = sanitizeRestoredEntries(decrypted.entries);
+      const profRaw = decrypted.profile && typeof decrypted.profile === 'object'
+        ? decrypted.profile
+        : undefined;
+
+      const profile = {
+        displayName: sanitizeText(profRaw?.displayName, false, 128) || 'Fortress User',
+        email: sanitizeText(profRaw?.email, false, 256),
+        avatarColor: typeof profRaw?.avatarColor === 'string' ? sanitizeText(profRaw.avatarColor, false, 64) : undefined,
+        createdAt: typeof profRaw?.createdAt === 'number' ? profRaw.createdAt : undefined,
+      };
+
+      const settings = sanitizeSettings(decrypted.settings, defaultSettings);
+      decrypted.entries.length = 0;
+      return { kind: info.kind, entries: sanitizedEntries, profile, settings };
     }
 
-    const profRaw = decrypted.profile && typeof decrypted.profile === 'object'
-      ? decrypted.profile
-      : undefined;
+    if (info.kind === 'fortress-json') {
+      const parsed = JSON.parse(content) as FortressBackupPayload;
+      const sanitizedEntries = sanitizeRestoredEntries(parsed.entries);
+      const profRaw = parsed.profile && typeof parsed.profile === 'object' ? parsed.profile : undefined;
+      const profile = {
+        displayName: sanitizeText(profRaw?.displayName, false, 128) || 'Fortress User',
+        email: sanitizeText(profRaw?.email, false, 256),
+        avatarColor: typeof profRaw?.avatarColor === 'string' ? sanitizeText(profRaw.avatarColor, false, 64) : undefined,
+        createdAt: typeof profRaw?.createdAt === 'number' ? profRaw.createdAt : undefined,
+      };
+      const settings = sanitizeSettings(parsed.settings, defaultSettings);
+      return { kind: info.kind, entries: sanitizedEntries, profile, settings };
+    }
 
-    const profile = {
-      displayName: sanitizeText(profRaw?.displayName, false, 128) || 'Fortress User',
-      email: sanitizeText(profRaw?.email, false, 256),
-      avatarColor: typeof profRaw?.avatarColor === 'string' ? sanitizeText(profRaw.avatarColor, false, 64) : undefined,
-      createdAt: typeof profRaw?.createdAt === 'number' ? profRaw.createdAt : undefined,
+    // bitwarden-json
+    const bw = importBitwardenJson(content, []);
+    return {
+      kind: info.kind,
+      entries: bw.entries,
+      profile: { displayName: 'Fortress User', email: '' },
+      settings: defaultSettings,
     };
-
-    const settings = sanitizeSettings(decrypted.settings, defaultSettings);
-    decrypted.entries.length = 0;
-
-    return { entries: sanitizedEntries, profile, settings };
   } finally {
     content = '';
     wipeBuffer(rawBytes);
