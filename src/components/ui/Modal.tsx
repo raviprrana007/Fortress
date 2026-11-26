@@ -1,6 +1,5 @@
 import * as React from 'react'
 import * as DialogPrimitive from '@radix-ui/react-dialog'
-import { motion, AnimatePresence } from 'framer-motion'
 import { X } from 'lucide-react'
 import { cn } from '@/utils'
 
@@ -16,7 +15,7 @@ const ModalOverlay = React.forwardRef<
   <DialogPrimitive.Overlay
     ref={ref}
     className={cn(
-      'fixed inset-0 z-50 bg-black/60 backdrop-blur-sm data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
+      'fixed inset-0 z-50 bg-black/70 backdrop-blur-md data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
       className
     )}
     {...props}
@@ -39,24 +38,24 @@ const ModalContent = React.forwardRef<
       ref={ref}
       className={cn(
         'fixed left-[50%] top-[50%] z-50 -translate-x-1/2 -translate-y-1/2',
-        'bg-card border border-border/50 shadow-2xl rounded-2xl',
+        'glass-modal rounded-3xl',
         'data-[state=open]:animate-in data-[state=closed]:animate-out',
         'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0',
         'data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95',
         'data-[state=closed]:slide-out-to-left-1/2 data-[state=closed]:slide-out-to-top-[48%]',
         'data-[state=open]:slide-in-from-left-1/2 data-[state=open]:slide-in-from-top-[48%]',
         'duration-200',
-        size === 'sm' && 'w-full max-w-sm',
-        size === 'md' && 'w-full max-w-lg',
-        size === 'lg' && 'w-full max-w-2xl',
-        size === 'xl' && 'w-full max-w-4xl',
+        size === 'sm' && 'w-[calc(100%-2rem)] max-w-sm',
+        size === 'md' && 'w-[calc(100%-2rem)] max-w-lg',
+        size === 'lg' && 'w-[calc(100%-2rem)] max-w-2xl',
+        size === 'xl' && 'w-[calc(100%-2rem)] max-w-4xl',
         size === 'full' && 'w-full max-w-[90vw] h-[90vh]',
         className
       )}
       {...props}
     >
       {showClose && (
-        <DialogPrimitive.Close className="absolute right-4 top-4 rounded-lg p-1.5 text-muted-foreground hover:text-foreground hover:bg-secondary transition-all">
+        <DialogPrimitive.Close className="absolute right-4 top-4 z-20 rounded-xl p-1.5 text-muted-foreground hover:text-foreground hover:bg-white/10 transition-all">
           <X className="h-4 w-4" />
           <span className="sr-only">Close</span>
         </DialogPrimitive.Close>
@@ -68,7 +67,7 @@ const ModalContent = React.forwardRef<
 ModalContent.displayName = DialogPrimitive.Content.displayName
 
 const ModalHeader = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('px-6 pt-6 pb-4 border-b border-border/50', className)} {...props} />
+  <div className={cn('px-6 pt-6 pb-4 border-b border-white/15', className)} {...props} />
 )
 
 const ModalBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
@@ -76,7 +75,7 @@ const ModalBody = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>
 )
 
 const ModalFooter = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) => (
-  <div className={cn('px-6 pb-6 pt-4 border-t border-border/50 flex items-center justify-end gap-2', className)} {...props} />
+  <div className={cn('px-6 pb-6 pt-4 border-t border-white/15 flex items-center justify-end gap-2', className)} {...props} />
 )
 
 const ModalTitle = React.forwardRef<
@@ -85,7 +84,7 @@ const ModalTitle = React.forwardRef<
 >(({ className, ...props }, ref) => (
   <DialogPrimitive.Title
     ref={ref}
-    className={cn('text-lg font-semibold text-foreground', className)}
+    className={cn('text-lg font-bold text-foreground', className)}
     {...props}
   />
 ))

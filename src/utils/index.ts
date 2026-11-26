@@ -7,6 +7,7 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatDate(timestamp: number): string {
+  if (!Number.isFinite(timestamp)) return '—'
   return new Intl.DateTimeFormat('en-US', {
     month: 'short',
     day: 'numeric',
@@ -15,6 +16,7 @@ export function formatDate(timestamp: number): string {
 }
 
 export function formatRelativeTime(timestamp: number): string {
+  if (!Number.isFinite(timestamp)) return '—'
   const diff = Date.now() - timestamp
   const seconds = Math.floor(diff / 1000)
   const minutes = Math.floor(seconds / 60)
@@ -67,6 +69,7 @@ export function getFaviconUrl(_url: string): string {
 
 let clipboardTimer: ReturnType<typeof setTimeout> | null = null
 let copiedDigest: Uint8Array | null = null
+let copyGeneration = 0
 
 async function sha256Bytes(value: string): Promise<Uint8Array> {
   const encoded = new TextEncoder().encode(value)
@@ -79,6 +82,7 @@ async function sha256Bytes(value: string): Promise<Uint8Array> {
 }
 
 export async function clearClipboardIfOwned(): Promise<void> {
+  copyGeneration++
   if (clipboardTimer) {
     clearTimeout(clipboardTimer)
     clipboardTimer = null
@@ -106,6 +110,7 @@ export async function clearClipboardIfOwned(): Promise<void> {
 }
 
 export function copyToClipboard(text: string, clearAfterMs = 30000): void {
+  const gen = ++copyGeneration
   if (clipboardTimer) {
     clearTimeout(clipboardTimer)
     clipboardTimer = null
@@ -116,8 +121,13 @@ export function copyToClipboard(text: string, clearAfterMs = 30000): void {
   }
 
   navigator.clipboard.writeText(text).then(async () => {
-    if (clearAfterMs > 0) {
-      copiedDigest = await sha256Bytes(text)
+    if (clearAfterMs > 0 && gen === copyGeneration) {
+      const digest = await sha256Bytes(text)
+      if (gen !== copyGeneration) {
+        wipeBuffer(digest)
+        return
+      }
+      copiedDigest = digest
       clipboardTimer = setTimeout(() => {
         void clearClipboardIfOwned()
       }, clearAfterMs)
@@ -132,7 +142,9 @@ export function truncate(str: string, maxLength: number): string {
 
 export function getInitials(name: string): string {
   return name
-    .split(' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean)
     .map(n => n[0])
     .join('')
     .toUpperCase()

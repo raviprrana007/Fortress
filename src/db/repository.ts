@@ -31,11 +31,13 @@ export interface FortressDB {
 }
 
 let db: IDBPDatabase<FortressDB> | null = null;
+let dbPromise: Promise<IDBPDatabase<FortressDB>> | null = null;
 
 export async function getDB(): Promise<IDBPDatabase<FortressDB>> {
   if (db) return db;
+  if (dbPromise) return dbPromise;
 
-  db = await openDB<FortressDB>(DB_NAME, DB_VERSION, {
+  dbPromise = openDB<FortressDB>(DB_NAME, DB_VERSION, {
     upgrade(database, oldVersion) {
       if (!database.objectStoreNames.contains('encrypted_vault')) {
         database.createObjectStore('encrypted_vault', { keyPath: 'id' });
@@ -54,9 +56,22 @@ export async function getDB(): Promise<IDBPDatabase<FortressDB>> {
         logStore.createIndex('by_order', 'order');
       }
     },
-  });
+    terminated() {
+      db = null;
+      dbPromise = null;
+    },
+  })
+    .then(database => {
+      db = database;
+      return database;
+    })
+    .catch(err => {
+      db = null;
+      dbPromise = null;
+      throw err;
+    });
 
-  return db;
+  return dbPromise;
 }
 
 // ─── Vault Repository ─────────────────────────────────────────────────────────

@@ -25,6 +25,7 @@ import {
   type EncryptedExportEnvelope,
 } from '@/crypto/vault';
 import { DEFAULT_GENERATOR_OPTIONS, scorePassword } from '@/crypto/generator';
+import { getColorThemeById } from '@/constants/themes';
 import { sanitizeSafeUrl } from '@/utils';
 
 const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
@@ -113,6 +114,12 @@ function sanitizeSettings(raw: unknown, fallback: UserSettings): UserSettings {
   }
   const s = raw as Record<string, unknown>;
   const theme = s.theme === 'dark' || s.theme === 'light' || s.theme === 'system' ? s.theme : fallback.theme;
+  const themeColor = typeof s.themeColor === 'string'
+    ? getColorThemeById(s.themeColor).id
+    : (fallback.themeColor || 'sunset_coral');
+  const viewMode = s.viewMode === 'list' || s.viewMode === 'grid'
+    ? s.viewMode
+    : (fallback.viewMode || 'list');
   const autoLockTimeout = typeof s.autoLockTimeout === 'number' && Number.isFinite(s.autoLockTimeout) && s.autoLockTimeout >= 0 && s.autoLockTimeout <= 1440
     ? Math.floor(s.autoLockTimeout)
     : fallback.autoLockTimeout;
@@ -129,6 +136,8 @@ function sanitizeSettings(raw: unknown, fallback: UserSettings): UserSettings {
 
   return {
     theme,
+    themeColor,
+    viewMode,
     autoLockTimeout,
     clipboardClearTimeout,
     defaultGeneratorLength,
@@ -574,14 +583,14 @@ function importBitwardenJson(content: string, existing: VaultEntry[]): ImportRes
 
   for (let i = 0; i < data.items.length; i++) {
     const item = data.items[i];
-    if (!item || typeof item !== 'object') {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
       errors.push(`Item ${i + 1}: invalid record`);
       continue;
     }
     const obj = item as Record<string, unknown>;
-    const login = (obj.login && typeof obj.login === 'object') ? (obj.login as Record<string, unknown>) : {};
+    const login = (obj.login && typeof obj.login === 'object' && !Array.isArray(obj.login)) ? (obj.login as Record<string, unknown>) : {};
     const uris = Array.isArray(login.uris) ? login.uris : [];
-    const firstUri = uris[0] && typeof uris[0] === 'object' ? (uris[0] as Record<string, unknown>).uri : '';
+    const firstUri = uris[0] && typeof uris[0] === 'object' && !Array.isArray(uris[0]) ? (uris[0] as Record<string, unknown>).uri : '';
 
     const name = sanitizeText(obj.name, false, 256) || `Imported Entry ${i + 1}`;
     const username = sanitizeText(login.username, false, 512);

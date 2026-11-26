@@ -12,7 +12,10 @@ import type { GeneratorOptions } from '@/types'
 export function GeneratorModal() {
   const { closeModal, toast } = useUIStore()
   const { account } = useAuthStore()
-  const [options, setOptions] = useState<GeneratorOptions>(DEFAULT_GENERATOR_OPTIONS)
+  const [options, setOptions] = useState<GeneratorOptions>(() => ({
+    ...DEFAULT_GENERATOR_OPTIONS,
+    length: Math.min(128, Math.max(8, account?.settings.defaultGeneratorLength ?? DEFAULT_GENERATOR_OPTIONS.length)),
+  }))
   const [password, setPassword] = useState('')
   const [copied, setCopied] = useState(false)
 
@@ -42,7 +45,17 @@ export function GeneratorModal() {
   }
 
   const setOpt = (key: keyof GeneratorOptions, value: unknown) => {
-    setOptions(o => ({ ...o, [key]: value }))
+    setOptions(o => {
+      const next = { ...o, [key]: value }
+      if (key === 'mode') {
+        if (value === 'pin') {
+          next.length = Math.min(12, Math.max(4, o.length))
+        } else if (value === 'password') {
+          next.length = Math.min(128, Math.max(8, o.length))
+        }
+      }
+      return next
+    })
   }
 
   return (
@@ -58,8 +71,8 @@ export function GeneratorModal() {
         <ModalBody className="space-y-5">
           <div className="relative">
             <div className={cn(
-              'flex items-center gap-3 p-4 rounded-xl border border-border/50',
-              'bg-muted/30 min-h-[72px]'
+              'flex items-center gap-3 p-4 rounded-2xl glass-panel',
+              'min-h-[72px]'
             )}>
               <p
                 className={cn(
@@ -249,7 +262,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: (v: 
           checked ? 'bg-primary border-primary/50' : 'bg-muted border-border/50'
         )}
       >
-        <span className={cn('inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform shadow-sm', checked ? 'translate-x-4.5' : 'translate-x-0.5')} />
+        <span className={cn('inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform shadow-sm', checked ? 'translate-x-4' : 'translate-x-0.5')} />
       </button>
       <span className="text-sm text-muted-foreground group-hover:text-foreground transition-colors">{label}</span>
     </label>

@@ -127,7 +127,7 @@ export function ActivityLogPanel() {
                   initial={{ opacity: 0, x: -4 }}
                   animate={{ opacity: 1, x: 0 }}
                   transition={{ delay: i * 0.02 }}
-                  className="flex items-center gap-3 px-3 py-2.5 rounded-lg hover:bg-muted/30 transition-colors"
+                  className="flex items-center gap-3 px-3.5 py-2.5 rounded-2xl glass-panel-interactive"
                 >
                   <div className="w-7 h-7 rounded-lg bg-muted/50 border border-border/30 flex items-center justify-center shrink-0">
                     {ACTION_ICONS[log.action] || <Activity className="h-3.5 w-3.5 text-muted-foreground" />}

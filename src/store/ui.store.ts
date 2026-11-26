@@ -1,10 +1,11 @@
 /**
  * UI Store — modal system, toast notifications, command palette,
- * and global UI state.
+ * dynamic ColorOS Liquid Glass theme & color engine.
  */
 
 import { create } from 'zustand';
 import type { ModalState, ModalType, ToastMessage } from '@/types';
+import { getColorThemeById } from '@/constants/themes';
 
 interface UIState {
   modal: ModalState | null;
@@ -14,6 +15,8 @@ interface UIState {
   isReauthPending: boolean;
   reauthCallback: (() => void) | null;
   theme: 'dark' | 'light' | 'system';
+  themeColor: string;
+  viewMode: 'list' | 'grid';
   activePanel: 'list' | 'detail' | 'generator' | 'security' | 'settings' | 'activity';
 }
 
@@ -30,8 +33,25 @@ interface UIActions {
   resolveReauth: () => void;
   cancelReauth: () => void;
   setTheme: (theme: 'dark' | 'light' | 'system') => void;
+  setThemeColor: (colorId: string) => void;
+  setViewMode: (viewMode: 'list' | 'grid') => void;
   setActivePanel: (panel: UIState['activePanel']) => void;
   resetUI: () => void;
+}
+
+function applyThemeColorVars(colorId: string): string {
+  const cfg = getColorThemeById(colorId);
+  const root = document.documentElement;
+  root.style.setProperty('--primary-hex', cfg.primary);
+  root.style.setProperty('--primary-to', cfg.secondary);
+  root.style.setProperty('--accent-hex', cfg.accent);
+  root.style.setProperty('--primary-soft', cfg.soft);
+  root.style.setProperty('--primary-border', cfg.border);
+  root.style.setProperty('--glow-primary', `0 8px 24px -2px ${cfg.glow}`);
+  root.style.setProperty('--selection', cfg.glow);
+  root.style.setProperty('--primary', cfg.hsl);
+  root.style.setProperty('--ring', cfg.hsl);
+  return cfg.id;
 }
 
 export const useUIStore = create<UIState & UIActions>()((set, get) => ({
@@ -42,6 +62,8 @@ export const useUIStore = create<UIState & UIActions>()((set, get) => ({
   isReauthPending: false,
   reauthCallback: null,
   theme: 'dark',
+  themeColor: 'sunset_coral',
+  viewMode: 'list',
   activePanel: 'list',
 
   openModal: (type, props) => set({ modal: { type, props } }),
@@ -92,6 +114,18 @@ export const useUIStore = create<UIState & UIActions>()((set, get) => ({
     root.classList.toggle('dark', isDark);
     root.classList.toggle('light', !isDark);
     localStorage.setItem('fortress-theme', theme);
+  },
+
+  setThemeColor: (colorId) => {
+    const appliedId = applyThemeColorVars(colorId);
+    set({ themeColor: appliedId });
+    localStorage.setItem('fortress-theme-color', appliedId);
+  },
+
+  setViewMode: (viewMode) => {
+    const valid = viewMode === 'grid' ? 'grid' : 'list';
+    set({ viewMode: valid });
+    localStorage.setItem('fortress-view-mode', valid);
   },
 
   setActivePanel: (panel) => set({ activePanel: panel }),

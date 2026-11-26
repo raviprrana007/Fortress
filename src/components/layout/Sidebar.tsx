@@ -1,9 +1,9 @@
-import React, { useEffect, useCallback } from 'react'
+import React, { useEffect } from 'react'
 import { motion } from 'framer-motion'
 import {
-  Shield, Key, CreditCard, User, FileText, Star, Clock, Tag,
-  Plus, Search, Lock, Settings, ChevronLeft, ChevronRight,
-  BarChart3, Activity, Download, Upload, Menu
+  Shield, Key, CreditCard, User, FileText, Star,
+  Plus, Lock, ChevronLeft, ChevronRight,
+  BarChart3, Activity, Download, Upload, Sun, Moon
 } from 'lucide-react'
 import { useAuthStore } from '@/store/auth.store'
 import { useUIStore } from '@/store/ui.store'
@@ -20,18 +20,17 @@ const CATEGORY_ITEMS: { category: EntryCategory | 'all'; icon: React.ReactNode; 
 ]
 
 export function Sidebar() {
-  const { account, lockVault } = useAuthStore()
-  const { sidebarCollapsed, toggleSidebar, openModal, setActivePanel, activePanel } = useUIStore()
+  const { account, lockVault, updateAccount } = useAuthStore()
+  const { sidebarCollapsed, toggleSidebar, openModal, setActivePanel, activePanel, theme, setTheme } = useUIStore()
   const { setFilter, filter, entries } = useVaultStore()
 
-  // Keyboard shortcuts
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'n') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'n') {
         e.preventDefault()
         openModal('add-entry')
       }
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key === 'l') {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'l') {
         e.preventDefault()
         lockVault()
       }
@@ -42,29 +41,44 @@ export function Sidebar() {
 
   const favoritesCount = entries.filter(e => e.isFavorite).length
 
+  const toggleTheme = () => {
+    const nextTheme = theme === 'light' ? 'dark' : 'light'
+    setTheme(nextTheme)
+    if (account) {
+      void updateAccount({ settings: { ...account.settings, theme: nextTheme } }).catch(() => {})
+    }
+  }
+
   return (
     <motion.div
       initial={false}
-      animate={{ width: sidebarCollapsed ? 60 : 240 }}
+      animate={{ width: sidebarCollapsed ? 68 : 252 }}
       transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-      className="h-full border-r border-border/50 bg-card/50 flex flex-col shrink-0 overflow-hidden"
+      className="h-full glass-panel md:rounded-3xl flex flex-col shrink-0 overflow-hidden"
     >
       {/* Header */}
       <div className={cn(
-        'flex items-center h-14 border-b border-border/50 px-3 shrink-0',
+        'flex items-center h-14 border-b border-white/15 px-3 shrink-0',
         sidebarCollapsed ? 'justify-center' : 'justify-between'
       )}>
         {!sidebarCollapsed && (
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-primary/10 border border-primary/20 flex items-center justify-center">
+            <div
+              className="w-8 h-8 rounded-xl flex items-center justify-center border"
+              style={{
+                background: 'linear-gradient(135deg, var(--primary-soft) 0%, transparent 100%)',
+                borderColor: 'var(--primary-border)',
+                boxShadow: 'var(--glow-primary)',
+              }}
+            >
               <Shield className="h-4 w-4 text-primary" />
             </div>
-            <span className="font-semibold text-foreground text-sm">Fortress</span>
+            <span className="font-black text-foreground text-sm tracking-wider uppercase">Fortress</span>
           </div>
         )}
         <button
           onClick={toggleSidebar}
-          className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
+          className="p-1.5 rounded-xl text-muted-foreground hover:text-foreground hover:bg-white/10 transition-all"
         >
           {sidebarCollapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
         </button>
@@ -74,9 +88,13 @@ export function Sidebar() {
       <div className={cn('p-3', sidebarCollapsed ? 'flex justify-center' : '')}>
         <button
           onClick={() => openModal('add-entry')}
+          style={{
+            background: 'linear-gradient(135deg, var(--primary-hex) 0%, var(--primary-to) 100%)',
+            boxShadow: 'var(--glow-primary)',
+          }}
           className={cn(
-            'flex items-center gap-2 h-9 rounded-lg bg-primary text-primary-foreground text-sm font-medium',
-            'hover:bg-primary/90 transition-all active:scale-[0.98] shadow-sm hover:shadow-glow-sm',
+            'btn-shimmer flex items-center gap-2 h-9 rounded-xl text-white text-sm font-semibold border border-white/25',
+            'hover:brightness-110 transition-all active:scale-[0.97]',
             sidebarCollapsed ? 'w-9 justify-center' : 'w-full px-3'
           )}
           title="New entry (Ctrl+N)"
@@ -98,7 +116,7 @@ export function Sidebar() {
             icon={icon}
             label={label}
             collapsed={sidebarCollapsed}
-            active={activePanel === 'list' && filter.category === category}
+            active={activePanel === 'list' && filter.category === category && !filter.showFavoritesOnly}
             onClick={() => {
               setFilter({ category, showFavoritesOnly: false })
               setActivePanel('list')
@@ -111,7 +129,7 @@ export function Sidebar() {
           icon={<Star className="h-4 w-4" />}
           label="Favorites"
           collapsed={sidebarCollapsed}
-          active={filter.showFavoritesOnly}
+          active={activePanel === 'list' && filter.showFavoritesOnly}
           onClick={() => {
             setFilter({ showFavoritesOnly: true, category: 'all' })
             setActivePanel('list')
@@ -158,35 +176,48 @@ export function Sidebar() {
         />
       </nav>
 
-      {/* Footer — Account */}
-      <div className="border-t border-border/50 p-3">
-        <button
-          onClick={() => setActivePanel('settings')}
-          className={cn(
-            'flex items-center gap-2.5 rounded-lg p-2 w-full text-left',
-            'hover:bg-secondary transition-all group',
-            sidebarCollapsed && 'justify-center'
-          )}
-        >
-          <div
-            className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0"
-            style={{ backgroundColor: account?.avatarColor || 'hsl(220, 75%, 52%)' }}
+      {/* Footer — Account & Quick Controls */}
+      <div className="border-t border-white/15 p-3 space-y-1.5">
+        <div className={cn('flex items-center gap-2', sidebarCollapsed && 'flex-col')}>
+          <button
+            onClick={() => setActivePanel('settings')}
+            className={cn(
+              'flex items-center gap-2.5 rounded-xl p-2 flex-1 text-left min-w-0',
+              'hover:bg-white/10 transition-all group',
+              sidebarCollapsed && 'justify-center w-full'
+            )}
           >
-            {account ? getInitials(account.displayName) : '?'}
-          </div>
-          {!sidebarCollapsed && (
-            <div className="flex-1 min-w-0">
-              <div className="text-sm font-medium text-foreground truncate">{account?.displayName}</div>
-              <div className="text-xs text-muted-foreground truncate">{account?.email || 'Encrypted Local Vault'}</div>
+            <div
+              className="w-8 h-8 rounded-full flex items-center justify-center text-white text-xs font-bold shrink-0 border border-white/30"
+              style={{
+                background: 'linear-gradient(135deg, var(--primary-hex) 0%, var(--primary-to) 100%)',
+                boxShadow: 'var(--glow-primary)',
+              }}
+            >
+              {account ? getInitials(account.displayName) : '?'}
             </div>
-          )}
-        </button>
+            {!sidebarCollapsed && (
+              <div className="flex-1 min-w-0">
+                <div className="text-sm font-semibold text-foreground truncate">{account?.displayName}</div>
+                <div className="text-xs text-muted-foreground truncate">{account?.email || 'Encrypted Local Vault'}</div>
+              </div>
+            )}
+          </button>
+
+          <button
+            onClick={toggleTheme}
+            className="w-8 h-8 rounded-full glass-pill flex items-center justify-center text-foreground hover:scale-105 transition-transform shrink-0"
+            title={`Switch to ${theme === 'light' ? 'Dark' : 'Light'} Mode`}
+          >
+            {theme === 'light' ? <Sun className="h-3.5 w-3.5 text-primary" /> : <Moon className="h-3.5 w-3.5 text-slate-200" />}
+          </button>
+        </div>
 
         <button
           onClick={lockVault}
           className={cn(
-            'flex items-center gap-2 px-2 py-1.5 mt-1 rounded-lg w-full text-sm',
-            'text-muted-foreground hover:text-foreground hover:bg-secondary transition-all',
+            'flex items-center gap-2 px-2.5 py-2 rounded-xl w-full text-sm font-medium',
+            'text-muted-foreground hover:text-foreground hover:bg-white/10 transition-all',
             sidebarCollapsed && 'justify-center'
           )}
           title="Lock vault (Ctrl+Shift+L)"
@@ -224,7 +255,10 @@ function SidebarItem({ icon, label, collapsed, active, onClick, count }: Sidebar
         <>
           <span className="flex-1 text-left">{label}</span>
           {count !== undefined && count > 0 && (
-            <span className="text-xs text-muted-foreground bg-secondary px-1.5 py-0.5 rounded-md">
+            <span className={cn(
+              'text-xs px-1.5 py-0.5 rounded-full',
+              active ? 'bg-white/25 text-white' : 'bg-white/10 text-muted-foreground'
+            )}>
               {count}
             </span>
           )}

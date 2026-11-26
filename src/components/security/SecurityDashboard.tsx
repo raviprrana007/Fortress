@@ -6,54 +6,21 @@ import {
 } from 'lucide-react'
 import { useVaultStore } from '@/store/vault.store'
 import { useUIStore } from '@/store/ui.store'
-import { analyzeVaultSecurity, getSecurityGrade, checkPasswordBreached } from '@/services/security.service'
+import { analyzeVaultSecurity, getSecurityGrade } from '@/services/security.service'
 import { cn } from '@/utils'
 import type { SecurityReport, VaultEntry } from '@/types'
-import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 
 export function SecurityDashboard() {
-  const { entries, setSelectedEntry, revealSecrets } = useVaultStore()
-  const { setActivePanel, toast } = useUIStore()
+  const { entries, setSelectedEntry } = useVaultStore()
+  const { setActivePanel } = useUIStore()
   const [report, setReport] = useState<SecurityReport | null>(null)
-  const [checkingBreaches, setCheckingBreaches] = useState(false)
-  const [breachedIds, setBreachedIds] = useState<Set<string>>(new Set())
   const [activeTab, setActiveTab] = useState<'overview' | 'weak' | 'reused' | 'old'>('overview')
 
   useEffect(() => {
     const analysis = analyzeVaultSecurity(entries)
     setReport(analysis)
   }, [entries])
-
-  const handleBreach = async () => {
-    setCheckingBreaches(true)
-    const newBreached = new Set<string>()
-    let unavailableCount = 0
-
-    for (const entry of entries) {
-      if (!entry.hasPassword && !entry.password) continue
-      const secrets = await revealSecrets(entry.id)
-      if (!secrets.password) continue
-      const status = await checkPasswordBreached(secrets.password)
-      if (status === 'breached') newBreached.add(entry.id)
-      else if (status === 'unavailable') unavailableCount++
-    }
-
-    setBreachedIds(newBreached)
-    setCheckingBreaches(false)
-
-    if (newBreached.size > 0) {
-      toast({ type: 'warning', title: `${newBreached.size} breached passwords found`, description: 'Update these passwords immediately!' })
-    } else if (unavailableCount > 0) {
-      toast({
-        type: 'info',
-        title: 'Breach lookup blocked or offline',
-        description: 'Strict CSP (connect-src self) prevents external HIBP network calls.',
-      })
-    } else {
-      toast({ type: 'success', title: 'No breached passwords found', description: 'Your passwords are safe from known breaches' })
-    }
-  }
 
   if (!report) return null
 
@@ -82,15 +49,6 @@ export function SecurityDashboard() {
               <p className="text-sm text-muted-foreground">Monitor vault health and password security</p>
             </div>
           </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleBreach}
-            loading={checkingBreaches}
-          >
-            <Shield className="h-3.5 w-3.5" />
-            Check Breaches
-          </Button>
         </div>
       </div>
 
@@ -187,15 +145,6 @@ export function SecurityDashboard() {
                     onClick={() => setActiveTab('old')}
                   />
                 )}
-                {breachedIds.size > 0 && (
-                  <SecurityIssueCard
-                    icon={<Shield className="h-4 w-4 text-red-400" />}
-                    title={`${breachedIds.size} passwords found in breaches`}
-                    description="These passwords have been exposed in data breaches"
-                    severity="danger"
-                    onClick={() => {}}
-                  />
-                )}
                 {report.weakPasswords.length === 0 && report.reusedPasswords.length === 0 && (
                   <div className="py-8 text-center">
                     <div className="w-16 h-16 rounded-2xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center mx-auto mb-4">
@@ -219,7 +168,6 @@ export function SecurityDashboard() {
                   entry={entry}
                   tag={<Badge variant="warning">{entry.strength.label}</Badge>}
                   onClick={() => { setSelectedEntry(entry.id); setActivePanel('detail') }}
-                  isBreached={breachedIds.has(entry.id)}
                 />
               ))}
             </motion.div>
@@ -282,7 +230,7 @@ function SecurityIssueCard({ icon, title, description, severity, onClick }: {
   return (
     <button
       onClick={onClick}
-      className={cn('w-full flex items-center gap-3 p-4 rounded-xl border text-left hover:opacity-80 transition-opacity', colors[severity])}
+      className={cn('w-full flex items-center gap-3 p-4 rounded-2xl border text-left glass-panel-interactive', colors[severity])}
     >
       <div className="shrink-0">{icon}</div>
       <div className="flex-1 min-w-0">
@@ -294,13 +242,13 @@ function SecurityIssueCard({ icon, title, description, severity, onClick }: {
   )
 }
 
-function EntrySecurityRow({ entry, tag, onClick, isBreached }: {
-  entry: VaultEntry; tag: React.ReactNode; onClick: () => void; isBreached?: boolean
+function EntrySecurityRow({ entry, tag, onClick }: {
+  entry: VaultEntry; tag: React.ReactNode; onClick: () => void
 }) {
   return (
     <button
       onClick={onClick}
-      className="w-full flex items-center gap-3 p-3 rounded-xl bg-muted/30 border border-border/30 hover:border-primary/30 text-left transition-all group"
+      className="w-full flex items-center gap-3 p-3.5 rounded-2xl glass-panel-interactive text-left group"
     >
       <div className="w-9 h-9 rounded-xl bg-muted border border-border/50 flex items-center justify-center text-base shrink-0">
         🔑
@@ -308,7 +256,6 @@ function EntrySecurityRow({ entry, tag, onClick, isBreached }: {
       <div className="flex-1 min-w-0">
         <p className="text-sm font-medium text-foreground truncate">
           {entry.name}
-          {isBreached && <span className="ml-2 text-xs text-red-400">⚠ Breached</span>}
         </p>
         <p className="text-xs text-muted-foreground truncate">{entry.username || entry.email}</p>
       </div>

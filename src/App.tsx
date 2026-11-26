@@ -23,13 +23,19 @@ export default function App() {
     void loadAccount()
   }, [loadAccount])
 
-  // Apply saved theme
+  // Apply saved theme & color palette
   useEffect(() => {
-    const saved = localStorage.getItem('fortress-theme') as 'dark' | 'light' | 'system' | null
-    if (saved) {
+    const saved = localStorage.getItem('fortress-theme')
+    if (saved === 'dark' || saved === 'light' || saved === 'system') {
       useUIStore.getState().setTheme(saved)
     } else {
       useUIStore.getState().setTheme('dark')
+    }
+    const savedColor = localStorage.getItem('fortress-theme-color')
+    useUIStore.getState().setThemeColor(savedColor || 'sunset_coral')
+    const savedViewMode = localStorage.getItem('fortress-view-mode')
+    if (savedViewMode === 'list' || savedViewMode === 'grid') {
+      useUIStore.getState().setViewMode(savedViewMode)
     }
   }, [])
 

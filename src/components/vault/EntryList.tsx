@@ -1,13 +1,13 @@
-import React, { useState, useCallback } from 'react'
+import React, { useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  Search, SortAsc, SortDesc, Filter, Star, Grid3X3, List as ListIcon,
+  Search, SortAsc, SortDesc, Star, Grid3X3, List as ListIcon,
   Plus, Loader2, Menu
 } from 'lucide-react'
 import { useVaultStore } from '@/store/vault.store'
 import { useUIStore } from '@/store/ui.store'
-import { cn, getCategoryIcon, getDomainFromUrl, getStrengthColor, formatRelativeTime, getFaviconUrl } from '@/utils'
-import { StrengthBadge } from '@/components/ui/Badge'
+import { useAuthStore } from '@/store/auth.store'
+import { cn, getCategoryIcon, getDomainFromUrl, getStrengthColor, getFaviconUrl } from '@/utils'
 import type { VaultEntry, SortField } from '@/types'
 
 export function EntryList() {
@@ -15,8 +15,15 @@ export function EntryList() {
     filteredEntries, selectedEntryId, setSelectedEntry,
     filter, setFilter, isSaving,
   } = useVaultStore()
-  const { openModal, setActivePanel, toggleSidebar } = useUIStore()
-  const [viewMode, setViewMode] = useState<'list' | 'grid'>('list')
+  const { openModal, setActivePanel, toggleSidebar, viewMode, setViewMode } = useUIStore()
+  const { account, updateAccount } = useAuthStore()
+
+  const handleViewModeChange = useCallback((mode: 'list' | 'grid') => {
+    setViewMode(mode)
+    if (account) {
+      void updateAccount({ settings: { ...account.settings, viewMode: mode } }).catch(() => {})
+    }
+  }, [account, setViewMode, updateAccount])
 
   const handleSearch = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     setFilter({ search: e.target.value })
@@ -32,9 +39,9 @@ export function EntryList() {
   }
 
   return (
-    <div className="flex flex-col h-full bg-background/50">
+    <div className="flex flex-col h-full">
       {/* Search & Controls */}
-      <div className="p-4 border-b border-border/50 space-y-3">
+      <div className="p-4 border-b border-white/15 space-y-3">
         <div className="flex gap-2 relative">
           <button 
              onClick={toggleSidebar} 
@@ -56,9 +63,9 @@ export function EntryList() {
               value={filter.search}
               onChange={handleSearch}
               className={cn(
-                'flex h-9 w-full rounded-lg border border-input bg-muted/30 pl-9 pr-3 py-2 text-sm',
-                'text-foreground placeholder:text-muted-foreground/60 transition-colors',
-                'focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary/50',
+                'flex h-9 w-full rounded-xl border border-white/20 bg-white/[0.07] pl-9 pr-3 py-2 text-sm backdrop-blur-xl',
+                'text-foreground placeholder:text-muted-foreground/60 transition-all shadow-inner',
+                'focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary/60',
               )}
             />
             {isSaving && (
@@ -95,14 +102,16 @@ export function EntryList() {
 
           <div className="flex items-center border border-border/50 rounded-lg overflow-hidden">
             <button
-              onClick={() => setViewMode('list')}
+              onClick={() => handleViewModeChange('list')}
               className={cn('p-1.5 transition-all', viewMode === 'list' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground')}
+              title="List view"
             >
               <ListIcon className="h-4 w-4" />
             </button>
             <button
-              onClick={() => setViewMode('grid')}
+              onClick={() => handleViewModeChange('grid')}
               className={cn('p-1.5 transition-all', viewMode === 'grid' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:text-foreground')}
+              title="Grid view"
             >
               <Grid3X3 className="h-4 w-4" />
             </button>
@@ -179,9 +188,9 @@ function EntryListItem({ entry, isSelected, onClick }: { entry: VaultEntry; isSe
     <button
       onClick={onClick}
       className={cn(
-        'w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-left transition-all',
-        'hover:bg-secondary/60 group',
-        isSelected && 'bg-secondary border border-border/50'
+        'w-full flex items-center gap-3 px-3 py-2.5 rounded-2xl text-left transition-all',
+        'glass-panel-interactive group',
+        isSelected && 'border-primary/60 ring-1 ring-primary/40 bg-white/15'
       )}
     >
       {/* Icon */}
@@ -227,9 +236,9 @@ function EntryGridItem({ entry, isSelected, onClick }: { entry: VaultEntry; isSe
     <button
       onClick={onClick}
       className={cn(
-        'w-full flex flex-col items-center gap-2 p-4 rounded-xl text-center transition-all',
-        'bg-card/50 border border-border/50 hover:border-primary/30 hover:shadow-glow-sm',
-        isSelected && 'border-primary/50 shadow-glow-sm'
+        'w-full flex flex-col items-center gap-2 p-4 rounded-2xl text-center transition-all',
+        'glass-panel-interactive',
+        isSelected && 'border-primary/60 ring-1 ring-primary/40'
       )}
     >
       <div className="w-10 h-10 rounded-xl flex items-center justify-center bg-muted border border-border/50 text-xl">

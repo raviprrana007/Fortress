@@ -7,16 +7,16 @@ import { useUIStore } from '@/store/ui.store'
 
 const icons = {
   success: <CheckCircle className="h-4 w-4 text-emerald-400" />,
-  error: <AlertCircle className="h-4 w-4 text-red-400" />,
-  warning: <AlertTriangle className="h-4 w-4 text-yellow-400" />,
-  info: <Info className="h-4 w-4 text-blue-400" />,
+  error: <AlertCircle className="h-4 w-4 text-rose-400" />,
+  warning: <AlertTriangle className="h-4 w-4 text-amber-400" />,
+  info: <Info className="h-4 w-4 text-sky-400" />,
 }
 
 const borderColors = {
   success: 'border-l-emerald-500',
-  error: 'border-l-red-500',
-  warning: 'border-l-yellow-500',
-  info: 'border-l-blue-500',
+  error: 'border-l-rose-500',
+  warning: 'border-l-amber-500',
+  info: 'border-l-[var(--primary-hex)]',
 }
 
 export function ToastProvider() {
@@ -38,8 +38,8 @@ export function ToastProvider() {
               exit={{ opacity: 0, x: 64, scale: 0.95 }}
               transition={{ type: 'spring', damping: 25, stiffness: 300 }}
               className={cn(
-                'flex items-start gap-3 w-[360px] rounded-xl border border-border/50',
-                'bg-card/90 backdrop-blur-xl shadow-xl px-4 py-3.5',
+                'flex items-start gap-3 w-[360px] rounded-2xl',
+                'glass-modal px-4 py-3.5',
                 'border-l-4',
                 borderColors[toast.type]
               )}

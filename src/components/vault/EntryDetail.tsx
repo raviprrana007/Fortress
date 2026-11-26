@@ -70,10 +70,10 @@ export function EntryDetail() {
       initial={{ opacity: 0, x: 16 }}
       animate={{ opacity: 1, x: 0 }}
       transition={{ duration: 0.2 }}
-      className="flex flex-col h-full bg-background/30"
+      className="flex flex-col h-full"
     >
       {/* Header */}
-      <div className="px-6 py-4 border-b border-border/50 flex items-start gap-3">
+      <div className="px-6 py-4 border-b border-white/15 flex items-start gap-3">
         <button
           onClick={() => setActivePanel('list')}
           className="md:hidden p-2 -ml-3 mr-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
@@ -147,7 +147,7 @@ export function EntryDetail() {
 
         {entry.url && (
           <Section label="Website">
-            <div className="flex items-center gap-2 p-3 rounded-lg bg-muted/30 border border-border/30">
+            <div className="flex items-center gap-2 p-3.5 rounded-2xl glass-panel">
               <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               {safeUrl ? (
                 <>
@@ -172,7 +172,7 @@ export function EntryDetail() {
 
         {(entry.hasNotes || lazyNotes) && (
           <Section label="Notes">
-            <div className="p-3 rounded-lg bg-muted/30 border border-border/30">
+            <div className="p-3.5 rounded-2xl glass-panel">
               <p className="text-sm text-foreground whitespace-pre-wrap">{lazyNotes}</p>
             </div>
           </Section>
@@ -325,7 +325,7 @@ function CopyField({
   }, [requireReauthForCopy, requestReauth, performCopy])
 
   return (
-    <div className="flex items-center gap-2 p-3 rounded-lg bg-muted/30 border border-border/30 group">
+    <div className="flex items-center gap-2 p-3.5 rounded-2xl glass-panel group">
       <span className="text-muted-foreground shrink-0">{icon}</span>
       <div className="flex-1 min-w-0">
         <p className="text-xs text-muted-foreground">{label}</p>
@@ -418,7 +418,7 @@ function PasswordField({
   }
 
   return (
-    <div className="flex items-center gap-2 p-3 rounded-lg bg-muted/30 border border-border/30 group">
+    <div className="flex items-center gap-2 p-3.5 rounded-2xl glass-panel group">
       <Key className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
       <div className="flex-1 min-w-0">
         <p className="text-xs text-muted-foreground">Password</p>

@@ -15,6 +15,8 @@ const LOCKOUT_BASE_MS = 30_000;
 
 export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'dark',
+  themeColor: 'sunset_coral',
+  viewMode: 'list',
   autoLockTimeout: 15,
   clipboardClearTimeout: 30,
   defaultGeneratorLength: 20,

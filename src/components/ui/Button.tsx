@@ -4,17 +4,21 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/utils'
 
 const buttonVariants = cva(
-  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg text-sm font-medium transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 active:scale-[0.98]',
+  'inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-xl text-sm font-semibold transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 focus-visible:ring-offset-background disabled:pointer-events-none disabled:opacity-50 active:scale-[0.97]',
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 hover:shadow-glow-sm',
-        destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
-        outline: 'border border-border bg-transparent hover:bg-secondary hover:text-secondary-foreground',
-        secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
-        ghost: 'hover:bg-secondary hover:text-secondary-foreground',
+        default:
+          'btn-shimmer text-white bg-gradient-to-r from-[var(--primary-hex)] to-[var(--primary-to)] border border-white/25 shadow-[var(--glow-primary)] hover:brightness-110 hover:-translate-y-[1px]',
+        destructive:
+          'text-white bg-gradient-to-r from-rose-500 to-red-600 border border-white/25 shadow-[0_8px_24px_-4px_rgba(244,63,94,0.45)] hover:brightness-110 hover:-translate-y-[1px]',
+        outline:
+          'glass-pill text-foreground hover:bg-white/15 border border-white/25',
+        secondary:
+          'bg-white/10 text-foreground border border-white/15 backdrop-blur-xl hover:bg-white/15',
+        ghost: 'hover:bg-white/10 hover:text-foreground',
         link: 'text-primary underline-offset-4 hover:underline',
-        glass: 'glass-card text-foreground hover:bg-secondary/50',
+        glass: 'glass-panel-interactive text-foreground',
       },
       size: {
         default: 'h-9 px-4 py-2',

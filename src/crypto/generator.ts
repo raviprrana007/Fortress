@@ -178,8 +178,10 @@ function generatePassphrase(options: GeneratorOptions): string {
 // ─── Entropy Calculation ──────────────────────────────────────────────────────
 
 export function calculateEntropy(password: string): number {
+  if (!password) return 0;
   const charsetSize = estimateCharsetSize(password);
-  return Math.log2(Math.pow(charsetSize, password.length));
+  if (charsetSize <= 1) return 0;
+  return password.length * Math.log2(charsetSize);
 }
 
 function estimateCharsetSize(password: string): number {

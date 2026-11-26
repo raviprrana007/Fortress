@@ -64,10 +64,10 @@ export function PasswordInput({
           autoCapitalize="off"
           spellCheck={false}
           className={cn(
-            'flex h-9 w-full rounded-lg border border-input bg-muted/30 px-3 py-2',
+            'flex h-10 w-full rounded-xl border border-white/20 bg-white/[0.06] px-3.5 py-2 backdrop-blur-xl',
             'text-sm font-mono tracking-wider text-foreground',
-            'placeholder:text-muted-foreground/60 transition-colors duration-150',
-            'focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary/50',
+            'placeholder:text-muted-foreground/60 transition-all duration-150 shadow-inner',
+            'focus:outline-none focus:ring-2 focus:ring-primary/50 focus:border-primary/60',
             'disabled:cursor-not-allowed disabled:opacity-50',
             'pr-24',
             error && 'border-destructive/60',

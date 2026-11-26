@@ -1,7 +1,8 @@
-import React, { useState } from 'react'
-import { Settings, Moon, Sun, Monitor, Lock, Timer, Clipboard, Eye, Download, Fingerprint, ChevronLeft, KeyRound, Copy, Trash2, AlertTriangle } from 'lucide-react'
+import React, { useState, useEffect } from 'react'
+import { Settings, Moon, Sun, Monitor, Lock, Timer, Clipboard, Eye, Download, Fingerprint, ChevronLeft, KeyRound, Copy, Trash2, AlertTriangle, Palette, ChevronDown, Check } from 'lucide-react'
 import { useAuthStore } from '@/store/auth.store'
 import { useUIStore } from '@/store/ui.store'
+import { COLOR_THEMES, getColorThemeById } from '@/constants/themes'
 import { isWebAuthnSupported, registerBiometric } from '@/crypto/webauthn'
 import { recordEncryptedActivity } from '@/crypto/session'
 import { scorePassword } from '@/crypto/generator'
@@ -12,7 +13,7 @@ import { cn } from '@/utils'
 
 export function SettingsPanel() {
   const { account, updateAccount, enrollWebAuthnWithPassword, changeMasterPassword } = useAuthStore()
-  const { toast, setTheme, theme, setActivePanel, requestReauth, openModal } = useUIStore()
+  const { toast, setTheme, theme, themeColor, setThemeColor, setActivePanel, requestReauth, openModal } = useUIStore()
   const [isEnrollingBiometric, setIsEnrollingBiometric] = useState(false)
   const [biometricPassword, setBiometricPassword] = useState('')
   const [showBiometricPrompt, setShowBiometricPrompt] = useState(false)
@@ -21,6 +22,15 @@ export function SettingsPanel() {
   const [newPwd, setNewPwd] = useState('')
   const [confirmNewPwd, setConfirmNewPwd] = useState('')
   const [isChangingPwd, setIsChangingPwd] = useState(false)
+  const [generatorLengthDraft, setGeneratorLengthDraft] = useState(
+    String(account?.settings.defaultGeneratorLength ?? 20)
+  )
+
+  useEffect(() => {
+    if (account) {
+      setGeneratorLengthDraft(String(account.settings.defaultGeneratorLength))
+    }
+  }, [account?.settings.defaultGeneratorLength])
 
   if (!account) return null
 
@@ -115,10 +125,13 @@ export function SettingsPanel() {
       <div className="flex-1 overflow-y-auto px-6 py-4 space-y-8">
         {/* Profile */}
         <Section title="Profile">
-          <div className="flex items-center gap-4 p-4 rounded-xl bg-muted/30 border border-border/30">
+          <div className="flex items-center gap-4 p-4 rounded-2xl glass-panel">
             <div
-              className="w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold"
-              style={{ backgroundColor: account.avatarColor }}
+              className="w-14 h-14 rounded-full flex items-center justify-center text-white text-xl font-bold border border-white/30"
+              style={{
+                background: 'linear-gradient(135deg, var(--primary-hex) 0%, var(--primary-to) 100%)',
+                boxShadow: 'var(--glow-primary)',
+              }}
             >
               {account.displayName.slice(0, 2).toUpperCase()}
             </div>
@@ -134,31 +147,102 @@ export function SettingsPanel() {
 
         {/* Appearance */}
         <Section title="Appearance">
-          <div className="space-y-2">
-            <label className="text-sm font-medium text-foreground">Theme</label>
-            <div className="flex gap-2">
-              {[
-                { value: 'dark', label: 'Dark', icon: Moon },
-                { value: 'light', label: 'Light', icon: Sun },
-                { value: 'system', label: 'System', icon: Monitor },
-              ].map(({ value, label, icon: Icon }) => (
-                <button
-                  key={value}
-                  onClick={() => {
-                    const nextTheme = value as 'dark' | 'light' | 'system'
-                    setTheme(nextTheme)
-                    void applySettingsUpdate({ theme: nextTheme })
+          <div className="p-4 rounded-2xl glass-panel space-y-5">
+            <div className="space-y-2">
+              <label className="text-sm font-medium text-foreground">Mode</label>
+              <div className="flex gap-2">
+                {[
+                  { value: 'dark', label: 'Dark', icon: Moon },
+                  { value: 'light', label: 'Light', icon: Sun },
+                  { value: 'system', label: 'System', icon: Monitor },
+                ].map(({ value, label, icon: Icon }) => (
+                  <button
+                    key={value}
+                    onClick={() => {
+                      const nextTheme = value as 'dark' | 'light' | 'system'
+                      setTheme(nextTheme)
+                      void applySettingsUpdate({ theme: nextTheme })
+                    }}
+                    className={cn(
+                      'flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-sm font-medium transition-all flex-1',
+                      theme === value
+                        ? 'border-primary/60 bg-primary/15 text-foreground shadow-sm'
+                        : 'border-white/15 bg-white/[0.04] text-muted-foreground hover:border-white/30 hover:text-foreground'
+                    )}
+                  >
+                    <Icon className="h-4 w-4" /> {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Expenso-style ColorOS Liquid Glass Palette Selector (18 palettes) */}
+            <div className="space-y-3 pt-2 border-t border-white/10">
+              <div className="flex items-center justify-between">
+                <label className="text-sm font-medium text-foreground flex items-center gap-2">
+                  <Palette className="h-4 w-4 text-primary" />
+                  Liquid Glass Color Palette
+                </label>
+                <span className="text-xs text-muted-foreground">
+                  {getColorThemeById(themeColor).name}
+                </span>
+              </div>
+
+              <div className="relative">
+                <div
+                  className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full border border-white/50 shadow-sm pointer-events-none"
+                  style={{ backgroundColor: getColorThemeById(themeColor).preview }}
+                />
+                <select
+                  value={themeColor}
+                  onChange={e => {
+                    const nextColor = e.target.value
+                    setThemeColor(nextColor)
+                    void applySettingsUpdate({ themeColor: nextColor })
                   }}
-                  className={cn(
-                    'flex items-center gap-2 px-4 py-2 rounded-lg border text-sm transition-all flex-1',
-                    theme === value
-                      ? 'border-primary/50 bg-primary/5 text-foreground'
-                      : 'border-border/50 text-muted-foreground hover:border-border'
-                  )}
+                  className="w-full h-10 pl-10 pr-9 rounded-xl bg-white/[0.06] border border-white/20 text-foreground text-xs sm:text-sm font-semibold focus:outline-none focus:border-primary transition-all cursor-pointer appearance-none backdrop-blur-xl"
                 >
-                  <Icon className="h-4 w-4" /> {label}
-                </button>
-              ))}
+                  {COLOR_THEMES.map(themeOpt => (
+                    <option key={themeOpt.id} value={themeOpt.id} className="bg-[#0d131f] text-white">
+                      {themeOpt.name} — {themeOpt.subtitle}
+                    </option>
+                  ))}
+                </select>
+                <ChevronDown className="w-4 h-4 text-muted-foreground absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              </div>
+
+              <div className="grid grid-cols-4 sm:grid-cols-6 gap-2 pt-1">
+                {COLOR_THEMES.map(themeOpt => {
+                  const isSelected = themeColor === themeOpt.id
+                  return (
+                    <button
+                      type="button"
+                      key={themeOpt.id}
+                      onClick={() => {
+                        setThemeColor(themeOpt.id)
+                        void applySettingsUpdate({ themeColor: themeOpt.id })
+                      }}
+                      className={cn(
+                        'group p-2 rounded-xl border flex flex-col items-center gap-1.5 transition-all cursor-pointer',
+                        isSelected
+                          ? 'border-white/70 bg-white/15 shadow-md scale-[1.03]'
+                          : 'border-white/10 bg-white/[0.04] hover:border-white/35'
+                      )}
+                      title={`${themeOpt.name}: ${themeOpt.subtitle}`}
+                    >
+                      <div
+                        className="w-6 h-6 rounded-full shadow-sm flex items-center justify-center border border-white/40 transition-transform group-hover:scale-110"
+                        style={{ background: `linear-gradient(135deg, ${themeOpt.primary}, ${themeOpt.secondary})` }}
+                      >
+                        {isSelected && <Check className="w-3.5 h-3.5 text-white stroke-[3]" />}
+                      </div>
+                      <span className="text-[10px] font-semibold text-foreground/90 truncate w-full text-center leading-tight">
+                        {themeOpt.name.split(' ')[0]}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
             </div>
           </div>
         </Section>
@@ -229,7 +313,7 @@ export function SettingsPanel() {
 
         {/* Change Master Password */}
         <Section title="Change Master Password">
-          <form onSubmit={handleChangeMasterPassword} autoComplete="off" className="p-4 rounded-xl bg-muted/30 border border-border/30 space-y-3">
+          <form onSubmit={handleChangeMasterPassword} autoComplete="off" className="p-4 rounded-2xl glass-panel space-y-3">
             <div className="flex items-center gap-2 text-xs text-muted-foreground">
               <KeyRound className="h-4 w-4 text-primary shrink-0" />
               <span>Re-wraps your vault DEK with a new master key without exposing raw keys.</span>
@@ -270,7 +354,7 @@ export function SettingsPanel() {
 
         {/* Biometrics */}
         <Section title="Biometric Unlock">
-          <div className="p-4 rounded-xl bg-muted/30 border border-border/30 space-y-3">
+          <div className="p-4 rounded-2xl glass-panel space-y-3">
             <div className="flex items-center gap-3">
               <Fingerprint className={cn('h-8 w-8', account.hasWebAuthn ? 'text-emerald-400' : 'text-muted-foreground')} />
               <div>
@@ -332,8 +416,23 @@ export function SettingsPanel() {
                 type="number"
                 min={8}
                 max={128}
-                value={settings.defaultGeneratorLength}
-                onChange={e => void applySettingsUpdate({ defaultGeneratorLength: parseInt(e.target.value, 10) || 20 })}
+                value={generatorLengthDraft}
+                onChange={e => setGeneratorLengthDraft(e.target.value)}
+                onBlur={() => {
+                  const parsed = parseInt(generatorLengthDraft, 10)
+                  const clamped = Number.isFinite(parsed)
+                    ? Math.min(128, Math.max(8, parsed))
+                    : 20
+                  setGeneratorLengthDraft(String(clamped))
+                  if (clamped !== settings.defaultGeneratorLength) {
+                    void applySettingsUpdate({ defaultGeneratorLength: clamped })
+                  }
+                }}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.currentTarget.blur()
+                  }
+                }}
                 className="h-8 w-20 px-2 rounded-lg border border-border/50 bg-muted/30 text-sm text-foreground text-center focus:outline-none focus:ring-1 focus:ring-primary/50"
               />
             </SettingRow>

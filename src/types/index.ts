@@ -98,6 +98,8 @@ export interface AuthAccount {
 
 export interface UserSettings {
   theme: 'dark' | 'light' | 'system';
+  themeColor?: string;
+  viewMode?: 'list' | 'grid';
   autoLockTimeout: number; // minutes, 0 = never
   clipboardClearTimeout: number; // seconds
   defaultGeneratorLength: number;

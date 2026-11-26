@@ -37,23 +37,42 @@ export function AuthPage() {
   const { clearError } = useAuthStore()
 
   useEffect(() => {
+    let cancelled = false
     void accountRepository.exists().then(exists => {
+      if (cancelled) return
       setHasAccount(exists)
       setActiveTab(exists ? 'existing' : 'new')
     })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   if (hasAccount === null) return <LoadingScreen />
 
   return (
-    <div className="min-h-screen bg-auth-gradient flex items-center justify-center p-4 overflow-y-auto">
-      <div
-        className="fixed inset-0 opacity-[0.03] pointer-events-none"
-        style={{
-          backgroundImage: `radial-gradient(circle, hsl(var(--primary)) 1px, transparent 1px)`,
-          backgroundSize: '32px 32px',
-        }}
-      />
+    <div className="min-h-screen bg-auth-gradient flex items-center justify-center p-4 overflow-y-auto relative">
+      {/* Expenso-style Extreme Liquid Glass Ambient Refractive Orbs */}
+      <div className="fixed inset-0 pointer-events-none overflow-hidden -z-10" aria-hidden="true">
+        <div
+          className="ambient-orb-1 absolute -top-24 -right-24 w-[520px] h-[520px] rounded-full blur-[110px]"
+          style={{
+            background: 'radial-gradient(circle, var(--primary-soft) 0%, transparent 72%)',
+          }}
+        />
+        <div
+          className="ambient-orb-2 absolute -bottom-24 -left-24 w-[480px] h-[480px] rounded-full blur-[105px]"
+          style={{
+            background: 'radial-gradient(circle, var(--primary-border) 0%, transparent 72%)',
+          }}
+        />
+        <div
+          className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[620px] h-[420px] rounded-full blur-[120px]"
+          style={{
+            background: 'radial-gradient(circle, var(--primary-soft) 0%, transparent 75%)',
+          }}
+        />
+      </div>
 
       <div className="w-full max-w-xl relative z-10 py-6">
         {/* Header Branding (Expenso-style) */}
@@ -62,14 +81,20 @@ export function AuthPage() {
           animate={{ opacity: 1, y: 0 }}
           className="text-center mb-6"
         >
-          <div className="inline-flex items-center justify-center w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 mb-4 glow-primary">
+          <div
+            className="inline-flex items-center justify-center w-16 h-16 rounded-3xl mb-4 border border-white/30 backdrop-blur-2xl glow-primary"
+            style={{
+              background: 'linear-gradient(135deg, var(--primary-soft) 0%, transparent 100%)',
+              borderColor: 'var(--primary-border)',
+            }}
+          >
             <Shield className="h-8 w-8 text-primary" />
           </div>
           <div className="flex items-center justify-center gap-2 mb-1.5">
-            <h1 className="text-3xl font-bold gradient-text tracking-tight">
+            <h1 className="text-3xl font-black gradient-text tracking-tight">
               FORTRESS VAULT
             </h1>
-            <span className="text-[10px] uppercase font-bold tracking-widest px-2.5 py-0.5 rounded-full bg-primary/15 text-primary border border-primary/25">
+            <span className="text-[10px] uppercase font-bold tracking-widest px-2.5 py-0.5 rounded-full glass-pill text-primary border border-primary/35">
               v2.0
             </span>
           </div>
@@ -79,18 +104,22 @@ export function AuthPage() {
         </motion.div>
 
         {/* Segmented Control Tabs (matching Expenso) */}
-        <div className="grid grid-cols-2 gap-2 mb-5 p-1.5 bg-card/60 backdrop-blur-xl rounded-2xl border border-border/50 shadow-sm">
+        <div className="grid grid-cols-2 gap-2 mb-5 p-1.5 glass-pill rounded-2xl">
           <button
             type="button"
             onClick={() => {
               setActiveTab('new')
               clearError()
             }}
+            style={activeTab === 'new' ? {
+              background: 'linear-gradient(135deg, var(--primary-hex) 0%, var(--primary-to) 100%)',
+              boxShadow: 'var(--glow-primary)',
+            } : undefined}
             className={cn(
-              'flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-semibold text-xs sm:text-sm transition-all duration-200',
+              'flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold text-xs sm:text-sm transition-all duration-200',
               activeTab === 'new'
-                ? 'bg-primary text-primary-foreground shadow-md shadow-primary/25'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'text-white border border-white/30'
+                : 'text-muted-foreground hover:text-foreground hover:bg-white/10'
             )}
           >
             <FolderPlus className="w-4 h-4 shrink-0" />
@@ -103,11 +132,15 @@ export function AuthPage() {
               setActiveTab('existing')
               clearError()
             }}
+            style={activeTab === 'existing' ? {
+              background: 'linear-gradient(135deg, var(--primary-hex) 0%, var(--primary-to) 100%)',
+              boxShadow: 'var(--glow-primary)',
+            } : undefined}
             className={cn(
-              'flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-semibold text-xs sm:text-sm transition-all duration-200',
+              'flex items-center justify-center gap-2 py-3 px-4 rounded-xl font-bold text-xs sm:text-sm transition-all duration-200',
               activeTab === 'existing'
-                ? 'bg-primary text-primary-foreground shadow-md shadow-primary/25'
-                : 'text-muted-foreground hover:text-foreground'
+                ? 'text-white border border-white/30'
+                : 'text-muted-foreground hover:text-foreground hover:bg-white/10'
             )}
           >
             <KeyRound className="w-4 h-4 shrink-0" />
@@ -221,6 +254,7 @@ function NewVaultForm({ hasExistingLocalVault }: { hasExistingLocalVault: boolea
     const pwd = password
     setPassword('')
     setConfirmPassword('')
+    setStrength(null)
 
     try {
       await signup(name, pwd, hasExistingLocalVault)
@@ -238,7 +272,7 @@ function NewVaultForm({ hasExistingLocalVault }: { hasExistingLocalVault: boolea
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
       transition={{ duration: 0.18 }}
-      className="glass-card rounded-3xl p-6 sm:p-8"
+      className="glass-panel rounded-3xl p-6 sm:p-8"
     >
       <div className="flex items-center gap-3 pb-4 mb-5 border-b border-border/50">
         <div className="p-2.5 rounded-2xl bg-primary/10 text-primary border border-primary/20 shrink-0">
@@ -510,7 +544,7 @@ function ExistingVaultPanel({ hasLocalAccount }: { hasLocalAccount: boolean }) {
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -8 }}
       transition={{ duration: 0.18 }}
-      className="glass-card rounded-3xl p-6 sm:p-8 space-y-5"
+      className="glass-panel rounded-3xl p-6 sm:p-8 space-y-5"
     >
       {/* Header + Mode Switcher if local vault exists */}
       <div className="flex items-center justify-between gap-3 pb-4 border-b border-border/50">

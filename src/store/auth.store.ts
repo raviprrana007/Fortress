@@ -125,6 +125,12 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
       if (freshAccount?.settings.theme) {
         useUIStore.getState().setTheme(freshAccount.settings.theme);
       }
+      if (freshAccount?.settings.themeColor) {
+        useUIStore.getState().setThemeColor(freshAccount.settings.themeColor);
+      }
+      if (freshAccount?.settings.viewMode) {
+        useUIStore.getState().setViewMode(freshAccount.settings.viewMode);
+      }
       set({ account: freshAccount, isAuthenticated: true, isLocked: false, error: null });
 
       await recordEncryptedActivity('vault_unlocked');
@@ -157,6 +163,12 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
       const freshAccount = await getAccount();
       if (freshAccount?.settings.theme) {
         useUIStore.getState().setTheme(freshAccount.settings.theme);
+      }
+      if (freshAccount?.settings.themeColor) {
+        useUIStore.getState().setThemeColor(freshAccount.settings.themeColor);
+      }
+      if (freshAccount?.settings.viewMode) {
+        useUIStore.getState().setViewMode(freshAccount.settings.viewMode);
       }
       set({ account: freshAccount, isAuthenticated: true, isLocked: false, error: null });
 
@@ -221,6 +233,10 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
 
       useVaultStore.getState().loadEntries(sealedEntries);
       useUIStore.getState().setTheme(restoredAccount.settings.theme);
+      if (restoredAccount.settings.themeColor) {
+        useUIStore.getState().setThemeColor(restoredAccount.settings.themeColor);
+      }
+      useUIStore.getState().setViewMode(restoredAccount.settings.viewMode || 'list');
       createSession();
 
       set({
@@ -330,6 +346,8 @@ export const useAuthStore = create<AuthState & AuthActions>()((set, get) => ({
       useVaultStore.getState().clearVault();
       useUIStore.getState().resetUI();
       useUIStore.getState().setTheme('dark');
+      useUIStore.getState().setThemeColor('sunset_coral');
+      useUIStore.getState().setViewMode('list');
       set({ account: null, isAuthenticated: false, isLocked: false, error: null });
     } finally {
       set({ isLoading: false });

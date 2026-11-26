@@ -5,48 +5,9 @@
  */
 
 import type { VaultEntry, SecurityReport, ReusedPassword } from '@/types';
-import { constantTimeEqualStrings, wipeBuffer } from '@/crypto/vault';
 
 const WEAK_SCORE_THRESHOLD = 2;
 const OLD_PASSWORD_DAYS = 90;
-
-export type BreachCheckResult = 'breached' | 'safe' | 'unavailable';
-
-// ─── HIBP Breach Check (k-anonymity) ─────────────────────────────────────────
-
-export async function checkPasswordBreached(password: string): Promise<BreachCheckResult> {
-  const msgBuffer = new TextEncoder().encode(password);
-  try {
-    const hashBuffer = await crypto.subtle.digest('SHA-1', msgBuffer);
-    const hashArray = Array.from(new Uint8Array(hashBuffer));
-    const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
-
-    const prefix = hashHex.slice(0, 5);
-    const suffix = hashHex.slice(5);
-
-    const response = await fetch(`https://api.pwnedpasswords.com/range/${prefix}`, {
-      headers: { 'Add-Padding': 'true' },
-    });
-
-    if (!response.ok) return 'unavailable';
-
-    const text = await response.text();
-    const lines = text.split('\n');
-
-    for (const line of lines) {
-      const [lineSuffix, count] = line.split(':');
-      if (lineSuffix && constantTimeEqualStrings(lineSuffix.trim().toUpperCase(), suffix) && parseInt(count, 10) > 0) {
-        return 'breached';
-      }
-    }
-    return 'safe';
-  } catch {
-    // Expected when offline or when strict CSP connect-src 'self' blocks external requests
-    return 'unavailable';
-  } finally {
-    wipeBuffer(msgBuffer);
-  }
-}
 
 // ─── Security Analysis ────────────────────────────────────────────────────────
 

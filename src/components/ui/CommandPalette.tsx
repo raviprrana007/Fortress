@@ -15,7 +15,7 @@ export function CommandPalette() {
   // Keyboard shortcut: Cmd/Ctrl + K
   useEffect(() => {
     const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === 'k') {
         e.preventDefault()
         commandPaletteOpen ? closeCommandPalette() : openCommandPalette()
       }
@@ -52,10 +52,12 @@ export function CommandPalette() {
         openModal('import')
         break
       case 'favorites':
-        setFilter({ showFavoritesOnly: true })
+        setFilter({ showFavoritesOnly: true, category: 'all' })
+        setActivePanel('list')
         break
       case 'recent':
         setFilter({ sortField: 'lastAccessedAt', sortDirection: 'desc' })
+        setActivePanel('list')
         break
       case 'entry':
         if (entryId) {
@@ -89,7 +91,7 @@ export function CommandPalette() {
             className="fixed left-1/2 top-[20vh] z-50 w-full max-w-lg -translate-x-1/2"
           >
             <Command
-              className="rounded-2xl border border-border/50 bg-card shadow-2xl overflow-hidden"
+              className="rounded-3xl glass-modal overflow-hidden"
               shouldFilter={true}
             >
               <div className="flex items-center gap-2 px-4 border-b border-border/50">
@@ -115,7 +117,7 @@ export function CommandPalette() {
                     {recentEntries.map(entry => (
                       <Command.Item
                         key={entry.id}
-                        value={`${entry.name} ${entry.username} ${entry.url}`}
+                        value={`${entry.name} ${entry.username} ${entry.url} ${entry.id}`}
                         onSelect={() => handleSelect('entry', entry.id)}
                         className={cn(
                           'flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm cursor-pointer',
