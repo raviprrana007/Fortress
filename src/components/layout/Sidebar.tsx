@@ -177,7 +177,7 @@ export function Sidebar() {
           {!sidebarCollapsed && (
             <div className="flex-1 min-w-0">
               <div className="text-sm font-medium text-foreground truncate">{account?.displayName}</div>
-              <div className="text-xs text-muted-foreground truncate">{account?.email}</div>
+              <div className="text-xs text-muted-foreground truncate">{account?.email || 'Encrypted Local Vault'}</div>
             </div>
           )}
         </button>

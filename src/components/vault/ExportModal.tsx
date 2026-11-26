@@ -1,38 +1,71 @@
-import React, { useState } from 'react'
-import { Download, AlertTriangle } from 'lucide-react'
+import React, { useState, useEffect } from 'react'
+import { Download, AlertTriangle, ShieldCheck } from 'lucide-react'
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, ModalTitle, ModalDescription } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
+import { Input } from '@/components/ui/Input'
 import { useVaultStore } from '@/store/vault.store'
 import { useUIStore } from '@/store/ui.store'
 import { useAuthStore } from '@/store/auth.store'
-import { exportVault, downloadFile } from '@/services/import-export.service'
-import { activityLogRepository } from '@/db/repository'
+import { exportVault, exportVaultEncrypted, downloadFile } from '@/services/import-export.service'
+import { getPlaintextEntriesForExport } from '@/services/vault.service'
+import { recordEncryptedActivity } from '@/crypto/session'
 import type { ExportFormat } from '@/types'
-import { v4 as uuidv4 } from 'uuid'
 import { cn } from '@/utils'
 
 const EXPORT_FORMATS: { value: ExportFormat; label: string; description: string; recommended?: boolean }[] = [
-  { value: 'fortress-json', label: 'Fortress JSON', description: 'Full encrypted-ready export with all metadata. Best for backups.', recommended: true },
-  { value: 'csv', label: 'CSV (Universal)', description: 'Compatible with most password managers and spreadsheets.' },
-  { value: 'bitwarden-json', label: 'Bitwarden JSON', description: 'Import directly into Bitwarden or compatible managers.' },
+  {
+    value: 'fortress-encrypted',
+    label: 'Fortress Full Backup (.json)',
+    description: 'AES-256-GCM encrypted backup with all passwords, profile, and settings. Protected by your master password.',
+    recommended: true,
+  },
+  {
+    value: 'fortress-json',
+    label: 'Fortress Plaintext JSON',
+    description: 'Unencrypted JSON with full metadata. Handle with extreme caution.',
+  },
+  {
+    value: 'csv',
+    label: 'CSV (Universal Plaintext)',
+    description: 'Compatible with spreadsheets and other managers (formula-injection hardened).',
+  },
+  {
+    value: 'bitwarden-json',
+    label: 'Bitwarden Plaintext JSON',
+    description: 'Unencrypted JSON compatible with Bitwarden imports.',
+  },
 ]
 
 export function ExportModal() {
   const { entries } = useVaultStore()
   const { closeModal, toast, requestReauth } = useUIStore()
-  const { account } = useAuthStore()
-  const [format, setFormat] = useState<ExportFormat>('fortress-json')
+  const { account, verifyReauth } = useAuthStore()
+  const [format, setFormat] = useState<ExportFormat>('fortress-encrypted')
+  const [masterPassword, setMasterPassword] = useState('')
   const [isExporting, setIsExporting] = useState(false)
 
-  const doExport = async () => {
+  useEffect(() => {
+    return () => {
+      setMasterPassword('')
+    }
+  }, [])
+
+  const isEncryptedFormat = format === 'fortress-encrypted'
+
+  const doPlaintextExport = async () => {
     setIsExporting(true)
     try {
-      const content = exportVault(entries, format)
+      const plaintextEntries = await getPlaintextEntriesForExport(entries)
+      const content = exportVault(plaintextEntries, format as Exclude<ExportFormat, 'fortress-encrypted'>)
+      plaintextEntries.length = 0
+
       const ext = format === 'csv' ? 'csv' : 'json'
-      const mimeType = format === 'csv' ? 'text/csv' : 'application/json'
-      const filename = `fortress-export-${new Date().toISOString().split('T')[0]}.${ext}`
+      const mimeType = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json'
+      const safeName = (account?.displayName || 'Vault').replace(/[^a-zA-Z0-9_-]/g, '_')
+      const filename = `Fortress_Plaintext_${safeName}_${new Date().toISOString().split('T')[0]}.${ext}`
+
       downloadFile(content, filename, mimeType)
-      await activityLogRepository.add({ id: uuidv4(), action: 'vault_exported', timestamp: Date.now(), metadata: { format } })
+      await recordEncryptedActivity('vault_exported', { metadata: { format } })
       toast({ type: 'success', title: 'Export complete', description: `${entries.length} entries exported` })
       closeModal()
     } catch (err) {
@@ -42,11 +75,53 @@ export function ExportModal() {
     }
   }
 
+  const doEncryptedExport = async () => {
+    if (!masterPassword) {
+      toast({ type: 'error', title: 'Master password required', description: 'Enter your master password to create the encrypted backup.' })
+      return
+    }
+
+    setIsExporting(true)
+    const pwd = masterPassword
+    setMasterPassword('')
+    try {
+      const valid = await verifyReauth(pwd)
+      if (!valid) {
+        toast({ type: 'error', title: 'Incorrect master password' })
+        return
+      }
+
+      const plaintextEntries = await getPlaintextEntriesForExport(entries)
+      const content = await exportVaultEncrypted(plaintextEntries, pwd, account)
+      plaintextEntries.length = 0
+
+      const safeName = (account?.displayName || 'Vault').replace(/[^a-zA-Z0-9_-]/g, '_')
+      const filename = `Fortress_Backup_${safeName}_${new Date().toISOString().split('T')[0]}.json`
+
+      downloadFile(content, filename, 'application/json')
+      await recordEncryptedActivity('vault_exported', { metadata: { format: 'fortress-encrypted' } })
+      toast({
+        type: 'success',
+        title: 'Encrypted backup downloaded',
+        description: `${entries.length} entries + all settings & password protection included`,
+      })
+      closeModal()
+    } catch (err) {
+      toast({ type: 'error', title: 'Export failed', description: (err as Error).message })
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   const handleExport = () => {
-    if (account?.settings.requireReauthForExport) {
-      requestReauth(doExport)
+    if (isEncryptedFormat) {
+      void doEncryptedExport()
+      return
+    }
+    if (account?.settings.requireReauthForExport ?? true) {
+      requestReauth(() => { void doPlaintextExport() })
     } else {
-      doExport()
+      void doPlaintextExport()
     }
   }
 
@@ -59,25 +134,35 @@ export function ExportModal() {
             Export Vault
           </ModalTitle>
           <ModalDescription>
-            Export {entries.length} entries from your vault
+            Export {entries.length} entries{isEncryptedFormat ? ' and all vault settings' : ''}
           </ModalDescription>
         </ModalHeader>
 
         <ModalBody className="space-y-4">
-          <div className="p-3 rounded-xl border border-yellow-500/20 bg-yellow-500/5 flex items-start gap-2">
-            <AlertTriangle className="h-4 w-4 text-yellow-400 shrink-0 mt-0.5" />
-            <p className="text-xs text-yellow-300">
-              Exported files contain plaintext passwords. Store them securely and delete after use.
-            </p>
-          </div>
+          {isEncryptedFormat ? (
+            <div className="p-3 rounded-xl border border-emerald-500/20 bg-emerald-500/5 flex items-start gap-2">
+              <ShieldCheck className="h-4 w-4 text-emerald-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-emerald-300">
+                Includes all vault passwords, profile, and settings encrypted with your Master Password (AES-256-GCM + PBKDF2-SHA512).
+              </p>
+            </div>
+          ) : (
+            <div className="p-3 rounded-xl border border-yellow-500/20 bg-yellow-500/5 flex items-start gap-2">
+              <AlertTriangle className="h-4 w-4 text-yellow-400 shrink-0 mt-0.5" />
+              <p className="text-xs text-yellow-300">
+                Warning: Exported file will contain plaintext passwords. Store securely and delete after use.
+              </p>
+            </div>
+          )}
 
           <div className="space-y-2">
             {EXPORT_FORMATS.map(f => (
               <button
                 key={f.value}
+                type="button"
                 onClick={() => setFormat(f.value)}
                 className={cn(
-                  'w-full flex items-start gap-3 p-4 rounded-xl border text-left transition-all',
+                  'w-full flex items-start gap-3 p-3.5 rounded-xl border text-left transition-all',
                   format === f.value
                     ? 'border-primary/50 bg-primary/5'
                     : 'border-border/50 hover:border-border'
@@ -97,13 +182,27 @@ export function ExportModal() {
               </button>
             ))}
           </div>
+
+          {isEncryptedFormat && (
+            <Input
+              label="Confirm Master Password to Encrypt Backup"
+              type="password"
+              value={masterPassword}
+              onChange={e => setMasterPassword(e.target.value)}
+              placeholder="Enter your master password…"
+            />
+          )}
         </ModalBody>
 
         <ModalFooter>
           <Button variant="outline" onClick={closeModal}>Cancel</Button>
-          <Button onClick={handleExport} loading={isExporting}>
+          <Button
+            onClick={handleExport}
+            loading={isExporting}
+            disabled={isEncryptedFormat && !masterPassword}
+          >
             <Download className="h-4 w-4" />
-            Export {entries.length} entries
+            {isEncryptedFormat ? 'Download Encrypted Backup' : `Export ${entries.length} entries`}
           </Button>
         </ModalFooter>
       </ModalContent>

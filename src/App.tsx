@@ -6,6 +6,7 @@ import { ToastProvider } from '@/components/ui/Toast'
 import { CommandPalette } from '@/components/ui/CommandPalette'
 import { EntryFormModal } from '@/components/vault/EntryFormModal'
 import { DeleteEntryModal } from '@/components/vault/DeleteEntryModal'
+import { DeleteAccountModal } from '@/components/settings/DeleteAccountModal'
 import { GeneratorModal } from '@/components/generator/GeneratorModal'
 import { ExportModal } from '@/components/vault/ExportModal'
 import { ImportModal } from '@/components/vault/ImportModal'
@@ -15,11 +16,11 @@ import { useUIStore } from '@/store/ui.store'
 
 export default function App() {
   const { isAuthenticated, loadAccount } = useAuthStore()
-  const { modal, theme } = useUIStore()
+  const { modal } = useUIStore()
 
   // Load account on mount
   useEffect(() => {
-    loadAccount()
+    void loadAccount()
   }, [loadAccount])
 
   // Apply saved theme
@@ -28,18 +29,8 @@ export default function App() {
     if (saved) {
       useUIStore.getState().setTheme(saved)
     } else {
-      // Default to dark
       useUIStore.getState().setTheme('dark')
     }
-  }, [])
-
-  // Global keyboard shortcuts
-  useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      // Already handled in sub-components — just prevent defaults here if needed
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
   }, [])
 
   return (
@@ -53,21 +44,24 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Global Modals */}
-      {modal?.type === 'add-entry' && <EntryFormModal mode="add" />}
-      {modal?.type === 'edit-entry' && (
-        <EntryFormModal mode="edit" entryId={modal.props?.entryId as string} />
+      {/* Authenticated Vault Modals & Command Palette */}
+      {isAuthenticated && (
+        <>
+          {modal?.type === 'add-entry' && <EntryFormModal mode="add" />}
+          {modal?.type === 'edit-entry' && (
+            <EntryFormModal mode="edit" entryId={modal.props?.entryId as string} />
+          )}
+          {modal?.type === 'delete-entry' && (
+            <DeleteEntryModal entryId={modal.props?.entryId as string} />
+          )}
+          {modal?.type === 'delete-account' && <DeleteAccountModal />}
+          {modal?.type === 'generator' && <GeneratorModal />}
+          {modal?.type === 'export' && <ExportModal />}
+          {modal?.type === 'import' && <ImportModal />}
+          {modal?.type === 'reauth' && <ReauthModal />}
+          <CommandPalette />
+        </>
       )}
-      {modal?.type === 'delete-entry' && (
-        <DeleteEntryModal entryId={modal.props?.entryId as string} />
-      )}
-      {modal?.type === 'generator' && <GeneratorModal />}
-      {modal?.type === 'export' && <ExportModal />}
-      {modal?.type === 'import' && <ImportModal />}
-      {modal?.type === 'reauth' && <ReauthModal />}
-
-      {/* Command Palette */}
-      <CommandPalette />
 
       {/* Toast System */}
       <ToastProvider />

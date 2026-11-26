@@ -95,6 +95,10 @@ export function CommandPalette() {
               <div className="flex items-center gap-2 px-4 border-b border-border/50">
                 <Search className="h-4 w-4 text-muted-foreground shrink-0" />
                 <Command.Input
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   placeholder="Search vault, actions…"
                   className="flex h-12 w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground outline-none"
                 />

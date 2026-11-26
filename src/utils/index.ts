@@ -1,5 +1,6 @@
 import { type ClassValue, clsx } from 'clsx'
 import { twMerge } from 'tailwind-merge'
+import { constantTimeEqual, wipeBuffer } from '@/crypto/vault'
 
 export function cn(...inputs: ClassValue[]) {
   return twMerge(clsx(inputs))
@@ -27,31 +28,101 @@ export function formatRelativeTime(timestamp: number): string {
   return 'just now'
 }
 
-export function getDomainFromUrl(url: string): string {
+/**
+ * Strictly validate external URLs to allow only http: and https: protocols.
+ * Neutralizes javascript:, data:, vbscript:, file:, and other injection vectors.
+ */
+export function sanitizeSafeUrl(url: string): string | null {
+  const trimmed = url.trim()
+  if (!trimmed) return null
   try {
-    return new URL(url).hostname.replace('www.', '')
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      return null
+    }
+    return parsed.href
   } catch {
-    return url
+    return null
   }
 }
 
-export function getFaviconUrl(url: string): string {
+export function getDomainFromUrl(url: string): string {
+  const safe = sanitizeSafeUrl(url)
+  if (!safe) return ''
   try {
-    const hostname = new URL(url).hostname
-    return `https://www.google.com/s2/favicons?domain=${hostname}&sz=32`
+    return new URL(safe).hostname.replace(/^www\./, '')
   } catch {
     return ''
   }
 }
 
+/**
+ * Zero-knowledge privacy: do not leak vault hostnames to third-party favicon APIs.
+ */
+export function getFaviconUrl(_url: string): string {
+  return ''
+}
+
+// ─── Clipboard Hygiene ────────────────────────────────────────────────────────
+
+let clipboardTimer: ReturnType<typeof setTimeout> | null = null
+let copiedDigest: Uint8Array | null = null
+
+async function sha256Bytes(value: string): Promise<Uint8Array> {
+  const encoded = new TextEncoder().encode(value)
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', encoded)
+    return new Uint8Array(digest)
+  } finally {
+    wipeBuffer(encoded)
+  }
+}
+
+export async function clearClipboardIfOwned(): Promise<void> {
+  if (clipboardTimer) {
+    clearTimeout(clipboardTimer)
+    clipboardTimer = null
+  }
+  const expectedDigest = copiedDigest
+  if (!expectedDigest) return
+
+  let currentDigest: Uint8Array | null = null
+  try {
+    if (typeof navigator.clipboard?.readText === 'function') {
+      const current = await navigator.clipboard.readText()
+      currentDigest = await sha256Bytes(current)
+      if (constantTimeEqual(currentDigest, expectedDigest)) {
+        await navigator.clipboard.writeText('')
+      }
+    }
+  } catch {
+    // Clipboard read may be denied when window lacks focus; do not clobber unknown content
+  } finally {
+    wipeBuffer(currentDigest, expectedDigest)
+    if (copiedDigest === expectedDigest) {
+      copiedDigest = null
+    }
+  }
+}
+
 export function copyToClipboard(text: string, clearAfterMs = 30000): void {
-  navigator.clipboard.writeText(text).then(() => {
+  if (clipboardTimer) {
+    clearTimeout(clipboardTimer)
+    clipboardTimer = null
+  }
+  if (copiedDigest) {
+    wipeBuffer(copiedDigest)
+    copiedDigest = null
+  }
+
+  navigator.clipboard.writeText(text).then(async () => {
     if (clearAfterMs > 0) {
-      setTimeout(() => {
-        navigator.clipboard.writeText('').catch(() => {})
+      copiedDigest = await sha256Bytes(text)
+      clipboardTimer = setTimeout(() => {
+        void clearClipboardIfOwned()
       }, clearAfterMs)
     }
-  })
+  }).catch(() => {})
 }
 
 export function truncate(str: string, maxLength: number): string {

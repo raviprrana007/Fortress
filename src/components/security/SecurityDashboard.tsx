@@ -1,22 +1,21 @@
 import React, { useState, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  Shield, AlertTriangle, RefreshCw, ExternalLink,
-  ChevronRight, Eye, Key, Clock, Repeat2, ChevronLeft
+  Shield, AlertTriangle,
+  ChevronRight, Key, Clock, Repeat2, ChevronLeft
 } from 'lucide-react'
 import { useVaultStore } from '@/store/vault.store'
 import { useUIStore } from '@/store/ui.store'
 import { analyzeVaultSecurity, getSecurityGrade, checkPasswordBreached } from '@/services/security.service'
-import { cn, getStrengthTextColor, formatRelativeTime, getDomainFromUrl } from '@/utils'
+import { cn } from '@/utils'
 import type { SecurityReport, VaultEntry } from '@/types'
 import { Button } from '@/components/ui/Button'
 import { Badge } from '@/components/ui/Badge'
 
 export function SecurityDashboard() {
-  const { entries, setSelectedEntry } = useVaultStore()
+  const { entries, setSelectedEntry, revealSecrets } = useVaultStore()
   const { setActivePanel, toast } = useUIStore()
   const [report, setReport] = useState<SecurityReport | null>(null)
-  const [isAnalyzing, setIsAnalyzing] = useState(false)
   const [checkingBreaches, setCheckingBreaches] = useState(false)
   const [breachedIds, setBreachedIds] = useState<Set<string>>(new Set())
   const [activeTab, setActiveTab] = useState<'overview' | 'weak' | 'reused' | 'old'>('overview')
@@ -29,15 +28,28 @@ export function SecurityDashboard() {
   const handleBreach = async () => {
     setCheckingBreaches(true)
     const newBreached = new Set<string>()
+    let unavailableCount = 0
+
     for (const entry of entries) {
-      if (!entry.password) continue
-      const breached = await checkPasswordBreached(entry.password)
-      if (breached) newBreached.add(entry.id)
+      if (!entry.hasPassword && !entry.password) continue
+      const secrets = await revealSecrets(entry.id)
+      if (!secrets.password) continue
+      const status = await checkPasswordBreached(secrets.password)
+      if (status === 'breached') newBreached.add(entry.id)
+      else if (status === 'unavailable') unavailableCount++
     }
+
     setBreachedIds(newBreached)
     setCheckingBreaches(false)
+
     if (newBreached.size > 0) {
       toast({ type: 'warning', title: `${newBreached.size} breached passwords found`, description: 'Update these passwords immediately!' })
+    } else if (unavailableCount > 0) {
+      toast({
+        type: 'info',
+        title: 'Breach lookup blocked or offline',
+        description: 'Strict CSP (connect-src self) prevents external HIBP network calls.',
+      })
     } else {
       toast({ type: 'success', title: 'No breached passwords found', description: 'Your passwords are safe from known breaches' })
     }
@@ -56,12 +68,11 @@ export function SecurityDashboard() {
 
   return (
     <div className="flex flex-col h-full overflow-hidden">
-      {/* Header */}
       <div className="px-6 py-4 border-b border-border/50">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <button 
-              onClick={() => setActivePanel('list')} 
+            <button
+              onClick={() => setActivePanel('list')}
               className="md:hidden p-2 -ml-3 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
             >
               <ChevronLeft className="h-5 w-5" />
@@ -83,10 +94,8 @@ export function SecurityDashboard() {
         </div>
       </div>
 
-      {/* Score Hero */}
       <div className="px-6 py-6 border-b border-border/50">
         <div className="flex items-center gap-6">
-          {/* Circular score */}
           <div className="relative w-24 h-24 shrink-0">
             <svg className="w-24 h-24 -rotate-90" viewBox="0 0 100 100">
               <circle cx="50" cy="50" r="42" fill="none" stroke="hsl(var(--muted))" strokeWidth="8" />
@@ -129,7 +138,6 @@ export function SecurityDashboard() {
         </div>
       </div>
 
-      {/* Tabs */}
       <div className="flex border-b border-border/50 px-6 overflow-x-auto">
         {tabs.map(tab => (
           <button
@@ -147,7 +155,6 @@ export function SecurityDashboard() {
         ))}
       </div>
 
-      {/* Tab Content */}
       <div className="flex-1 overflow-y-auto px-6 py-4">
         <AnimatePresence mode="wait">
           {activeTab === 'overview' && (
@@ -222,7 +229,7 @@ export function SecurityDashboard() {
             <motion.div key="reused" initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="space-y-4">
               {report.reusedPasswords.length === 0 ? (
                 <EmptyTabState icon={<Repeat2 />} message="No reused passwords found" />
-              ) : report.reusedPasswords.map(({ password, entries: group }, i) => (
+              ) : report.reusedPasswords.map(({ entries: group }, i) => (
                 <div key={i} className="space-y-1">
                   <p className="text-xs text-muted-foreground px-1">
                     Same password used in {group.length} places:
@@ -262,8 +269,6 @@ export function SecurityDashboard() {
     </div>
   )
 }
-
-// ─── Sub-components ───────────────────────────────────────────────────────────
 
 function SecurityIssueCard({ icon, title, description, severity, onClick }: {
   icon: React.ReactNode; title: string; description: string;

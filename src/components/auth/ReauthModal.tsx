@@ -1,4 +1,4 @@
-import React, { useState } from 'react'
+import React, { useState, useEffect } from 'react'
 import { Eye, EyeOff, Lock, Shield } from 'lucide-react'
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalTitle, ModalDescription } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
@@ -8,16 +8,29 @@ import { cn } from '@/utils'
 
 export function ReauthModal() {
   const { cancelReauth, resolveReauth } = useUIStore()
-  const { unlockWithPassword, isLoading } = useAuthStore()
+  const { verifyReauth, isLoading } = useAuthStore()
   const [password, setPassword] = useState('')
   const [showPassword, setShowPassword] = useState(false)
   const [error, setError] = useState('')
 
+  useEffect(() => {
+    return () => {
+      setPassword('')
+    }
+  }, [])
+
+  const handleClose = () => {
+    setPassword('')
+    cancelReauth()
+  }
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
+    const candidate = password
+    setPassword('')
     try {
-      const valid = await unlockWithPassword(password)
+      const valid = await verifyReauth(candidate)
       if (valid) {
         resolveReauth()
       } else {
@@ -29,7 +42,7 @@ export function ReauthModal() {
   }
 
   return (
-    <Modal open onOpenChange={open => !open && cancelReauth()}>
+    <Modal open onOpenChange={open => !open && handleClose()}>
       <ModalContent size="sm" showClose={false}>
         <ModalHeader>
           <div className="flex items-center gap-3">
@@ -44,7 +57,7 @@ export function ReauthModal() {
         </ModalHeader>
 
         <ModalBody>
-          <form onSubmit={handleSubmit} className="space-y-4">
+          <form onSubmit={handleSubmit} autoComplete="off" className="space-y-4">
             <div className="space-y-1.5">
               <div className="relative">
                 <Lock className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
@@ -53,7 +66,10 @@ export function ReauthModal() {
                   value={password}
                   onChange={e => { setPassword(e.target.value); setError('') }}
                   autoFocus
-                  autoComplete="current-password"
+                  autoComplete="off"
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  spellCheck={false}
                   placeholder="Master password…"
                   className={cn(
                     'flex h-10 w-full rounded-lg border border-input bg-muted/30 pl-10 pr-10 py-2 text-sm text-foreground',
@@ -71,7 +87,7 @@ export function ReauthModal() {
             </div>
 
             <div className="flex gap-2">
-              <Button type="button" variant="outline" onClick={cancelReauth} className="flex-1">
+              <Button type="button" variant="outline" onClick={handleClose} className="flex-1">
                 Cancel
               </Button>
               <Button type="submit" className="flex-1" loading={isLoading} disabled={!password}>

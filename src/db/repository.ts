@@ -1,18 +1,18 @@
 /**
  * IndexedDB database layer using the `idb` library.
- * Schema version 1.
+ * Schema version 2 — zero plaintext vault or activity log metadata.
  *
  * Stores:
- *  - encrypted_vault: The single encrypted vault blob
- *  - account: User profile (no sensitive data)
- *  - activity_log: Audit trail
+ *  - encrypted_vault: The single AES-256-GCM + HMAC-SHA256 authenticated vault blob
+ *  - account: User profile & PBKDF2-SHA512 auth verifier
+ *  - activity_log: AES-256-GCM encrypted audit trail
  */
 
 import { openDB, type IDBPDatabase } from 'idb';
-import type { EncryptedVault, AuthAccount, ActivityLog } from '@/types';
+import type { EncryptedVault, AuthAccount, EncryptedActivityLog } from '@/types';
 
 const DB_NAME = 'fortress-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export interface FortressDB {
   encrypted_vault: {
@@ -25,8 +25,8 @@ export interface FortressDB {
   };
   activity_log: {
     key: string;
-    value: ActivityLog;
-    indexes: { by_timestamp: number };
+    value: EncryptedActivityLog;
+    indexes: { by_order: number };
   };
 }
 
@@ -36,21 +36,22 @@ export async function getDB(): Promise<IDBPDatabase<FortressDB>> {
   if (db) return db;
 
   db = await openDB<FortressDB>(DB_NAME, DB_VERSION, {
-    upgrade(database) {
-      // Encrypted vault store
+    upgrade(database, oldVersion) {
       if (!database.objectStoreNames.contains('encrypted_vault')) {
         database.createObjectStore('encrypted_vault', { keyPath: 'id' });
       }
 
-      // Account store
       if (!database.objectStoreNames.contains('account')) {
         database.createObjectStore('account', { keyPath: 'id' });
       }
 
-      // Activity log store
+      // Recreate activity_log on upgrade to v2 to purge any legacy plaintext logs
+      if (oldVersion < 2 && database.objectStoreNames.contains('activity_log')) {
+        database.deleteObjectStore('activity_log');
+      }
       if (!database.objectStoreNames.contains('activity_log')) {
         const logStore = database.createObjectStore('activity_log', { keyPath: 'id' });
-        logStore.createIndex('by_timestamp', 'timestamp');
+        logStore.createIndex('by_order', 'order');
       }
     },
   });
@@ -110,14 +111,13 @@ export const accountRepository = {
   },
 };
 
-// ─── Activity Log Repository ──────────────────────────────────────────────────
+// ─── Encrypted Activity Log Repository ────────────────────────────────────────
 
 export const activityLogRepository = {
-  async add(log: ActivityLog): Promise<void> {
+  async addEncrypted(log: EncryptedActivityLog): Promise<void> {
     const database = await getDB();
     await database.put('activity_log', log);
-    // Prune old logs (keep last 500)
-    const all = await database.getAllFromIndex('activity_log', 'by_timestamp');
+    const all = await database.getAllFromIndex('activity_log', 'by_order');
     if (all.length > 500) {
       const toDelete = all.slice(0, all.length - 500);
       for (const entry of toDelete) {
@@ -126,16 +126,10 @@ export const activityLogRepository = {
     }
   },
 
-  async getAll(): Promise<ActivityLog[]> {
+  async getAllEncrypted(): Promise<EncryptedActivityLog[]> {
     const database = await getDB();
-    const all = await database.getAllFromIndex('activity_log', 'by_timestamp');
-    return all.reverse(); // newest first
-  },
-
-  async getRecent(days = 30): Promise<ActivityLog[]> {
-    const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
-    const all = await this.getAll();
-    return all.filter(log => log.timestamp >= cutoff);
+    const all = await database.getAllFromIndex('activity_log', 'by_order');
+    return all.reverse();
   },
 
   async clear(): Promise<void> {
@@ -143,3 +137,14 @@ export const activityLogRepository = {
     await database.clear('activity_log');
   },
 };
+
+export async function purgeAllDatabaseData(): Promise<void> {
+  const database = await getDB();
+  const tx = database.transaction(['encrypted_vault', 'account', 'activity_log'], 'readwrite');
+  await Promise.all([
+    tx.objectStore('encrypted_vault').clear(),
+    tx.objectStore('account').clear(),
+    tx.objectStore('activity_log').clear(),
+    tx.done,
+  ]);
+}

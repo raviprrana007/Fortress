@@ -4,7 +4,6 @@
  */
 
 import { create } from 'zustand';
-import { v4 as uuidv4 } from 'uuid';
 import type { ModalState, ModalType, ToastMessage } from '@/types';
 
 interface UIState {
@@ -32,6 +31,7 @@ interface UIActions {
   cancelReauth: () => void;
   setTheme: (theme: 'dark' | 'light' | 'system') => void;
   setActivePanel: (panel: UIState['activePanel']) => void;
+  resetUI: () => void;
 }
 
 export const useUIStore = create<UIState & UIActions>()((set, get) => ({
@@ -48,7 +48,7 @@ export const useUIStore = create<UIState & UIActions>()((set, get) => ({
   closeModal: () => set({ modal: null }),
 
   toast: (msg) => {
-    const id = uuidv4();
+    const id = crypto.randomUUID();
     const toast: ToastMessage = { id, duration: 4000, ...msg };
     set(state => ({ toasts: [...state.toasts, toast] }));
     setTimeout(() => get().dismissToast(id), toast.duration || 4000);
@@ -95,4 +95,13 @@ export const useUIStore = create<UIState & UIActions>()((set, get) => ({
   },
 
   setActivePanel: (panel) => set({ activePanel: panel }),
+
+  resetUI: () => set({
+    modal: null,
+    toasts: [],
+    commandPaletteOpen: false,
+    isReauthPending: false,
+    reauthCallback: null,
+    activePanel: 'list',
+  }),
 }));

@@ -48,6 +48,10 @@ export function EntryList() {
             <input
               id="vault-search"
               type="search"
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="off"
+              spellCheck={false}
               placeholder="Search vault… (Ctrl+K)"
               value={filter.search}
               onChange={handleSearch}

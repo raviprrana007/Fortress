@@ -1,25 +1,46 @@
-import React, { useState, useCallback } from 'react'
+import React, { useState, useCallback, useEffect } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  Edit2, Trash2, Star, Copy, ExternalLink, Globe, User, Mail, FileText,
-  Tag, Clock, Shield, Check, Eye, EyeOff, ChevronDown, ChevronUp,
-  Key, CreditCard, Hash, ChevronLeft
+  Edit2, Trash2, Star, Copy, ExternalLink, Globe, User, Mail,
+  Tag, Check, Eye, EyeOff, Key, Hash, ChevronLeft
 } from 'lucide-react'
 import { useVaultStore } from '@/store/vault.store'
 import { useUIStore } from '@/store/ui.store'
 import { useAuthStore } from '@/store/auth.store'
-import { cn, getCategoryIcon, formatDate, formatRelativeTime, getDomainFromUrl, getStrengthTextColor, copyToClipboard } from '@/utils'
-import { StrengthBadge, CategoryBadge, Badge } from '@/components/ui/Badge'
-import { Button } from '@/components/ui/Button'
-import { activityLogRepository } from '@/db/repository'
-import { v4 as uuidv4 } from 'uuid'
+import {
+  cn,
+  getCategoryIcon,
+  formatDate,
+  formatRelativeTime,
+  getDomainFromUrl,
+  getStrengthTextColor,
+  copyToClipboard,
+  sanitizeSafeUrl,
+} from '@/utils'
+import { StrengthBadge, CategoryBadge } from '@/components/ui/Badge'
+import { recordEncryptedActivity } from '@/crypto/session'
 
 export function EntryDetail() {
-  const { selectedEntryId, getEntry, toggleFavorite, deleteEntry } = useVaultStore()
-  const { openModal, requestReauth, toast, setActivePanel, setActivePanel: setPanel } = useUIStore()
+  const { selectedEntryId, getEntry, toggleFavorite, revealSecrets } = useVaultStore()
+  const { openModal, setActivePanel } = useUIStore()
   const { account } = useAuthStore()
 
   const entry = selectedEntryId ? getEntry(selectedEntryId) : null
+  const [lazyNotes, setLazyNotes] = useState<string>('')
+
+  useEffect(() => {
+    let active = true
+    setLazyNotes('')
+    if (entry?.id && entry.hasNotes) {
+      void revealSecrets(entry.id).then(secrets => {
+        if (active) setLazyNotes(secrets.notes)
+      }).catch(() => {})
+    }
+    return () => {
+      active = false
+      setLazyNotes('')
+    }
+  }, [entry?.id, entry?.hasNotes, revealSecrets])
 
   if (!entry) {
     return (
@@ -38,6 +59,11 @@ export function EntryDetail() {
   const handleDelete = () => openModal('delete-entry', { entryId: entry.id })
   const handleFavorite = () => toggleFavorite(entry.id)
 
+  const safeUrl = entry.url ? sanitizeSafeUrl(entry.url) : null
+  const clipboardClearMs = (account?.settings.clipboardClearTimeout ?? 30) * 1000
+  const requireReauthForReveal = account?.settings.requireReauthForReveal ?? true
+  const requireReauthForCopy = account?.settings.requireReauthForCopy ?? false
+
   return (
     <motion.div
       key={entry.id}
@@ -48,8 +74,8 @@ export function EntryDetail() {
     >
       {/* Header */}
       <div className="px-6 py-4 border-b border-border/50 flex items-start gap-3">
-        <button 
-          onClick={() => setActivePanel('list')} 
+        <button
+          onClick={() => setActivePanel('list')}
           className="md:hidden p-2 -ml-3 mr-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
         >
           <ChevronLeft className="h-5 w-5" />
@@ -83,7 +109,6 @@ export function EntryDetail() {
 
       {/* Content */}
       <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
-        {/* Credentials Section */}
         {(entry.username || entry.email) && (
           <Section label="Credentials">
             {entry.username && (
@@ -93,6 +118,7 @@ export function EntryDetail() {
                 value={entry.username}
                 entryId={entry.id}
                 action="username"
+                clipboardClearMs={clipboardClearMs}
               />
             )}
             {entry.email && entry.email !== entry.username && (
@@ -102,46 +128,56 @@ export function EntryDetail() {
                 value={entry.email}
                 entryId={entry.id}
                 action="email"
+                clipboardClearMs={clipboardClearMs}
               />
             )}
           </Section>
         )}
 
-        {/* Password Section */}
-        {entry.password && (
+        {(entry.hasPassword || entry.password) && (
           <Section label="Password">
-            <PasswordField entry={entry} requireReauth={account?.settings.requireReauthForReveal ?? true} />
+            <PasswordField
+              entryId={entry.id}
+              requireReauthForReveal={requireReauthForReveal}
+              requireReauthForCopy={requireReauthForCopy}
+              clipboardClearMs={clipboardClearMs}
+            />
           </Section>
         )}
 
-        {/* URL Section */}
         {entry.url && (
           <Section label="Website">
             <div className="flex items-center gap-2 p-3 rounded-lg bg-muted/30 border border-border/30">
               <Globe className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-              <a
-                href={entry.url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="flex-1 text-sm text-primary hover:underline truncate"
-              >
-                {getDomainFromUrl(entry.url)}
-              </a>
-              <ExternalLink className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+              {safeUrl ? (
+                <>
+                  <a
+                    href={safeUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 text-sm text-primary hover:underline truncate"
+                  >
+                    {getDomainFromUrl(safeUrl)}
+                  </a>
+                  <ExternalLink className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                </>
+              ) : (
+                <span className="flex-1 text-sm text-destructive truncate">
+                  Blocked unsafe URL protocol
+                </span>
+              )}
             </div>
           </Section>
         )}
 
-        {/* Notes */}
-        {entry.notes && (
+        {(entry.hasNotes || lazyNotes) && (
           <Section label="Notes">
             <div className="p-3 rounded-lg bg-muted/30 border border-border/30">
-              <p className="text-sm text-foreground whitespace-pre-wrap">{entry.notes}</p>
+              <p className="text-sm text-foreground whitespace-pre-wrap">{lazyNotes}</p>
             </div>
           </Section>
         )}
 
-        {/* Tags */}
         {entry.tags.length > 0 && (
           <Section label="Tags">
             <div className="flex flex-wrap gap-1.5">
@@ -154,7 +190,6 @@ export function EntryDetail() {
           </Section>
         )}
 
-        {/* Custom Fields */}
         {entry.customFields.length > 0 && (
           <Section label="Custom Fields">
             {entry.customFields.map(field => (
@@ -164,14 +199,16 @@ export function EntryDetail() {
                 label={field.label}
                 value={field.value}
                 entryId={entry.id}
+                fieldId={field.id}
                 action="custom"
                 isPassword={field.type === 'password'}
+                requireReauthForCopy={field.type === 'password' ? requireReauthForCopy : false}
+                clipboardClearMs={clipboardClearMs}
               />
             ))}
           </Section>
         )}
 
-        {/* Security Analysis */}
         <Section label="Security Analysis">
           <div className="space-y-2">
             <div className="flex items-center justify-between text-sm">
@@ -197,7 +234,6 @@ export function EntryDetail() {
           </div>
         </Section>
 
-        {/* Metadata */}
         <Section label="Details">
           <div className="grid grid-cols-2 gap-2 text-xs">
             <div>
@@ -223,8 +259,6 @@ export function EntryDetail() {
   )
 }
 
-// ─── Section Wrapper ──────────────────────────────────────────────────────────
-
 function Section({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div>
@@ -234,31 +268,61 @@ function Section({ label, children }: { label: string; children: React.ReactNode
   )
 }
 
-// ─── Copy Field ───────────────────────────────────────────────────────────────
-
 interface CopyFieldProps {
   icon: React.ReactNode
   label: string
   value: string
   entryId: string
+  fieldId?: string
   action: string
   isPassword?: boolean
+  requireReauthForCopy?: boolean
+  clipboardClearMs: number
 }
 
-function CopyField({ icon, label, value, entryId, action, isPassword }: CopyFieldProps) {
+function CopyField({
+  icon,
+  label,
+  value,
+  entryId,
+  fieldId,
+  action,
+  isPassword,
+  requireReauthForCopy = false,
+  clipboardClearMs,
+}: CopyFieldProps) {
   const [copied, setCopied] = useState(false)
-  const { toast } = useUIStore()
+  const { toast, requestReauth } = useUIStore()
+  const { revealSecrets } = useVaultStore()
 
-  const handleCopy = useCallback(() => {
-    copyToClipboard(value, 30000)
+  const performCopy = useCallback(async () => {
+    let textToCopy = value
+    if (isPassword && fieldId) {
+      const secrets = await revealSecrets(entryId)
+      textToCopy = secrets.passwordCustomFields[fieldId] ?? ''
+    }
+    copyToClipboard(textToCopy, clipboardClearMs)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
-    toast({ type: 'success', title: `${label} copied`, description: 'Clipboard will clear in 30s' })
-    activityLogRepository.add({
-      id: uuidv4(), action: 'password_copied', entryId,
-      metadata: { field: action }, timestamp: Date.now(),
+    const clearSec = Math.round(clipboardClearMs / 1000)
+    toast({
+      type: 'success',
+      title: `${label} copied`,
+      description: clearSec > 0 ? `Clipboard will clear in ${clearSec}s` : undefined,
     })
-  }, [value, label, entryId, action, toast])
+    void recordEncryptedActivity('password_copied', {
+      entryId,
+      metadata: { field: action },
+    })
+  }, [value, isPassword, fieldId, entryId, revealSecrets, clipboardClearMs, label, toast, action])
+
+  const handleCopy = useCallback(() => {
+    if (requireReauthForCopy) {
+      requestReauth(() => { void performCopy() })
+    } else {
+      void performCopy()
+    }
+  }, [requireReauthForCopy, requestReauth, performCopy])
 
   return (
     <div className="flex items-center gap-2 p-3 rounded-lg bg-muted/30 border border-border/30 group">
@@ -266,7 +330,7 @@ function CopyField({ icon, label, value, entryId, action, isPassword }: CopyFiel
       <div className="flex-1 min-w-0">
         <p className="text-xs text-muted-foreground">{label}</p>
         <p className={cn('text-sm text-foreground truncate', isPassword && 'font-mono tracking-wider')}>
-          {isPassword ? '•'.repeat(Math.min(value.length, 16)) : value}
+          {isPassword ? '••••••••••••' : value}
         </p>
       </div>
       <button
@@ -290,37 +354,66 @@ function CopyField({ icon, label, value, entryId, action, isPassword }: CopyFiel
   )
 }
 
-// ─── Password Field with Reveal ───────────────────────────────────────────────
-
-function PasswordField({ entry, requireReauth }: { entry: { id: string; password: string; strength: { score: number; label: string } }; requireReauth: boolean }) {
-  const [revealed, setRevealed] = useState(false)
+function PasswordField({
+  entryId,
+  requireReauthForReveal,
+  requireReauthForCopy,
+  clipboardClearMs,
+}: {
+  entryId: string
+  requireReauthForReveal: boolean
+  requireReauthForCopy: boolean
+  clipboardClearMs: number
+}) {
+  const [revealedPassword, setRevealedPassword] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const { requestReauth, toast } = useUIStore()
+  const { revealSecrets } = useVaultStore()
+
+  useEffect(() => {
+    setRevealedPassword(null)
+    return () => setRevealedPassword(null)
+  }, [entryId])
+
+  const revealed = revealedPassword !== null
+
+  const doReveal = async () => {
+    const secrets = await revealSecrets(entryId)
+    setRevealedPassword(secrets.password)
+    void recordEncryptedActivity('password_revealed', { entryId })
+  }
 
   const handleReveal = () => {
-    if (requireReauth && !revealed) {
-      requestReauth(() => {
-        setRevealed(true)
-        activityLogRepository.add({ id: uuidv4(), action: 'password_revealed', entryId: entry.id, timestamp: Date.now() })
-      })
+    if (revealed) {
+      setRevealedPassword(null)
+      return
+    }
+    if (requireReauthForReveal) {
+      requestReauth(() => { void doReveal() })
     } else {
-      setRevealed(r => !r)
+      void doReveal()
     }
   }
 
-  const handleCopy = () => {
-    const doCopy = () => {
-      copyToClipboard(entry.password, 30000)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-      toast({ type: 'success', title: 'Password copied', description: 'Clipboard will clear in 30s' })
-      activityLogRepository.add({ id: uuidv4(), action: 'password_copied', entryId: entry.id, timestamp: Date.now() })
-    }
+  const doCopy = async () => {
+    const secrets = await revealSecrets(entryId)
+    copyToClipboard(secrets.password, clipboardClearMs)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+    const clearSec = Math.round(clipboardClearMs / 1000)
+    toast({
+      type: 'success',
+      title: 'Password copied',
+      description: clearSec > 0 ? `Clipboard will clear in ${clearSec}s` : undefined,
+    })
+    void recordEncryptedActivity('password_copied', { entryId })
+  }
 
-    if (requireReauth) {
-      requestReauth(doCopy)
+  const handleCopy = () => {
+    if (requireReauthForCopy) {
+      requestReauth(() => { void doCopy() })
     } else {
-      doCopy()
+      void doCopy()
     }
   }
 
@@ -330,7 +423,7 @@ function PasswordField({ entry, requireReauth }: { entry: { id: string; password
       <div className="flex-1 min-w-0">
         <p className="text-xs text-muted-foreground">Password</p>
         <p className={cn('text-sm font-mono tracking-wider text-foreground truncate')}>
-          {revealed ? entry.password : '•'.repeat(Math.min(entry.password.length, 20))}
+          {revealed ? revealedPassword : '••••••••••••'}
         </p>
       </div>
       <div className="flex items-center gap-0.5">

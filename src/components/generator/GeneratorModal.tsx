@@ -1,35 +1,44 @@
 import React, { useState, useCallback, useEffect } from 'react'
-import { motion } from 'framer-motion'
-import { RefreshCw, Copy, Check, Wand2, Sliders } from 'lucide-react'
+import { RefreshCw, Copy, Check, Wand2 } from 'lucide-react'
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalTitle } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { useUIStore } from '@/store/ui.store'
-import { generatePassword, scorePassword, DEFAULT_GENERATOR_OPTIONS, calculateEntropy, crackTimeFromEntropy } from '@/crypto/generator'
-import { copyToClipboard } from '@/utils'
+import { useAuthStore } from '@/store/auth.store'
+import { generatePassword, scorePassword, DEFAULT_GENERATOR_OPTIONS } from '@/crypto/generator'
+import { copyToClipboard, cn } from '@/utils'
 import { StrengthBadge } from '@/components/ui/Badge'
 import type { GeneratorOptions } from '@/types'
-import { cn } from '@/utils'
 
 export function GeneratorModal() {
   const { closeModal, toast } = useUIStore()
+  const { account } = useAuthStore()
   const [options, setOptions] = useState<GeneratorOptions>(DEFAULT_GENERATOR_OPTIONS)
   const [password, setPassword] = useState('')
   const [copied, setCopied] = useState(false)
+
+  const clearSeconds = account?.settings.clipboardClearTimeout ?? 30
 
   const generate = useCallback(() => {
     const pwd = generatePassword(options)
     setPassword(pwd)
   }, [options])
 
-  useEffect(() => { generate() }, [generate])
+  useEffect(() => {
+    generate()
+    return () => setPassword('')
+  }, [generate])
 
   const strength = password ? scorePassword(password) : null
 
   const handleCopy = () => {
-    copyToClipboard(password, 30000)
+    copyToClipboard(password, clearSeconds * 1000)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
-    toast({ type: 'success', title: 'Password copied', description: 'Clipboard clears in 30s' })
+    toast({
+      type: 'success',
+      title: 'Password copied',
+      description: clearSeconds > 0 ? `Clipboard clears in ${clearSeconds}s` : undefined,
+    })
   }
 
   const setOpt = (key: keyof GeneratorOptions, value: unknown) => {
@@ -47,7 +56,6 @@ export function GeneratorModal() {
         </ModalHeader>
 
         <ModalBody className="space-y-5">
-          {/* Generated Password Display */}
           <div className="relative">
             <div className={cn(
               'flex items-center gap-3 p-4 rounded-xl border border-border/50',
@@ -63,7 +71,6 @@ export function GeneratorModal() {
               </p>
             </div>
 
-            {/* Strength bar */}
             {strength && (
               <div className="flex gap-1 mt-2">
                 {Array.from({ length: 4 }).map((_, i) => (
@@ -81,7 +88,6 @@ export function GeneratorModal() {
             )}
           </div>
 
-          {/* Strength info */}
           {strength && (
             <div className="flex items-center justify-between">
               <StrengthBadge score={strength.score} label={strength.label} />
@@ -93,7 +99,6 @@ export function GeneratorModal() {
             </div>
           )}
 
-          {/* Mode Tabs */}
           <div className="flex rounded-lg border border-border/50 overflow-hidden">
             {(['password', 'passphrase', 'pin'] as const).map(mode => (
               <button
@@ -111,10 +116,8 @@ export function GeneratorModal() {
             ))}
           </div>
 
-          {/* Options */}
           {options.mode === 'password' && (
             <div className="space-y-4">
-              {/* Length */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <label className="text-sm font-medium text-foreground">Length</label>
@@ -127,7 +130,7 @@ export function GeneratorModal() {
                   min={8}
                   max={128}
                   value={options.length}
-                  onChange={e => setOpt('length', parseInt(e.target.value))}
+                  onChange={e => setOpt('length', parseInt(e.target.value, 10))}
                   className="w-full accent-primary"
                 />
                 <div className="flex justify-between text-xs text-muted-foreground">
@@ -135,7 +138,6 @@ export function GeneratorModal() {
                 </div>
               </div>
 
-              {/* Character sets */}
               <div className="grid grid-cols-2 gap-2">
                 {[
                   { key: 'uppercase', label: 'Uppercase (A-Z)' },
@@ -174,7 +176,7 @@ export function GeneratorModal() {
                   min={3}
                   max={10}
                   value={options.passphraseWords}
-                  onChange={e => setOpt('passphraseWords', parseInt(e.target.value))}
+                  onChange={e => setOpt('passphraseWords', parseInt(e.target.value, 10))}
                   className="w-full accent-primary"
                 />
               </div>
@@ -185,6 +187,10 @@ export function GeneratorModal() {
                     value={options.passphraseSeparator}
                     onChange={e => setOpt('passphraseSeparator', e.target.value)}
                     maxLength={3}
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     className="h-8 w-full rounded-lg border border-input bg-muted/30 px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
                   />
                 </div>
@@ -208,13 +214,12 @@ export function GeneratorModal() {
                 min={4}
                 max={12}
                 value={options.length}
-                onChange={e => setOpt('length', parseInt(e.target.value))}
+                onChange={e => setOpt('length', parseInt(e.target.value, 10))}
                 className="w-full accent-primary"
               />
             </div>
           )}
 
-          {/* Actions */}
           <div className="flex gap-2">
             <Button variant="outline" onClick={generate} className="flex-1">
               <RefreshCw className="h-4 w-4" />

@@ -1,10 +1,8 @@
 import React, { useEffect, useState } from 'react'
 import { motion } from 'framer-motion'
 import { Activity, Shield, Lock, Key, Copy, Download, Upload, Settings, Search, ChevronLeft } from 'lucide-react'
-import { activityLogRepository } from '@/db/repository'
+import { loadDecryptedActivityLogs } from '@/crypto/session'
 import type { ActivityLog } from '@/types'
-import { formatRelativeTime } from '@/utils'
-import { cn } from '@/utils'
 import { useUIStore } from '@/store/ui.store'
 
 const ACTION_ICONS: Record<string, React.ReactNode> = {
@@ -19,6 +17,7 @@ const ACTION_ICONS: Record<string, React.ReactNode> = {
   vault_exported: <Download className="h-3.5 w-3.5 text-orange-400" />,
   vault_imported: <Upload className="h-3.5 w-3.5 text-green-400" />,
   settings_changed: <Settings className="h-3.5 w-3.5 text-muted-foreground" />,
+  master_password_changed: <Key className="h-3.5 w-3.5 text-emerald-400" />,
 }
 
 const ACTION_LABELS: Record<string, string> = {
@@ -34,6 +33,7 @@ const ACTION_LABELS: Record<string, string> = {
   vault_exported: 'Vault exported',
   vault_imported: 'Vault imported',
   settings_changed: 'Settings changed',
+  master_password_changed: 'Master password changed',
   biometric_enrolled: 'Biometric enrolled',
   biometric_authenticated: 'Biometric auth',
 }
@@ -45,10 +45,16 @@ export function ActivityLogPanel() {
   const { setActivePanel } = useUIStore()
 
   useEffect(() => {
-    activityLogRepository.getRecent(90).then(data => {
+    let active = true
+    void loadDecryptedActivityLogs(90).then(data => {
+      if (!active) return
       setLogs(data)
       setLoading(false)
     })
+    return () => {
+      active = false
+      setLogs([])
+    }
   }, [])
 
   const filtered = filter
@@ -56,7 +62,6 @@ export function ActivityLogPanel() {
         || (log.entryName || '').toLowerCase().includes(filter.toLowerCase()))
     : logs
 
-  // Group by date
   const grouped = filtered.reduce<Record<string, ActivityLog[]>>((acc, log) => {
     const date = new Date(log.timestamp).toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
     if (!acc[date]) acc[date] = []
@@ -69,8 +74,8 @@ export function ActivityLogPanel() {
       <div className="px-6 py-4 border-b border-border/50">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-3">
-            <button 
-              onClick={() => setActivePanel('list')} 
+            <button
+              onClick={() => setActivePanel('list')}
               className="md:hidden p-2 -ml-3 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
             >
               <ChevronLeft className="h-5 w-5" />
@@ -80,7 +85,7 @@ export function ActivityLogPanel() {
                 <Activity className="h-5 w-5 text-primary" />
                 Activity Log
               </h2>
-              <p className="text-sm text-muted-foreground">Last 90 days of vault activity</p>
+              <p className="text-sm text-muted-foreground">Encrypted audit trail (last 90 days)</p>
             </div>
           </div>
           <span className="text-xs text-muted-foreground bg-muted px-2 py-1 rounded-md">{logs.length} events</span>
@@ -90,6 +95,10 @@ export function ActivityLogPanel() {
           <input
             value={filter}
             onChange={e => setFilter(e.target.value)}
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
             placeholder="Filter activity…"
             className="flex h-8 w-full rounded-lg border border-input bg-muted/30 pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground/60 focus:outline-none focus:ring-2 focus:ring-primary/50"
           />

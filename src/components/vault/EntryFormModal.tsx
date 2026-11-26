@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react'
-import { motion } from 'framer-motion'
-import { X, Plus, Trash2, Wand2 } from 'lucide-react'
+import { X, Plus, Trash2 } from 'lucide-react'
 import { Modal, ModalContent, ModalHeader, ModalBody, ModalFooter, ModalTitle } from '@/components/ui/Modal'
 import { Button } from '@/components/ui/Button'
 import { Input, Textarea } from '@/components/ui/Input'
@@ -9,9 +8,8 @@ import { StrengthBadge } from '@/components/ui/Badge'
 import { useVaultStore } from '@/store/vault.store'
 import { useUIStore } from '@/store/ui.store'
 import { scorePassword, generatePassword, DEFAULT_GENERATOR_OPTIONS } from '@/crypto/generator'
-import { v4 as uuidv4 } from 'uuid'
 import type { VaultEntry, EntryCategory, CustomField } from '@/types'
-import { cn } from '@/utils'
+import { cn, sanitizeSafeUrl } from '@/utils'
 
 const CATEGORIES: { value: EntryCategory; label: string; icon: string }[] = [
   { value: 'login', label: 'Login', icon: '🔑' },
@@ -31,7 +29,7 @@ interface EntryFormModalProps {
 }
 
 export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
-  const { addEntry, updateEntry, getEntry, setSelectedEntry } = useVaultStore()
+  const { addEntry, updateEntry, getEntry, setSelectedEntry, revealSecrets } = useVaultStore()
   const { closeModal, toast } = useUIStore()
 
   const existingEntry = entryId ? getEntry(entryId) : null
@@ -40,19 +38,45 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
     name: existingEntry?.name || '',
     username: existingEntry?.username || '',
     email: existingEntry?.email || '',
-    password: existingEntry?.password || '',
+    password: '',
     url: existingEntry?.url || '',
-    notes: existingEntry?.notes || '',
+    notes: '',
     category: existingEntry?.category || 'login' as EntryCategory,
     tags: existingEntry?.tags.join(', ') || '',
     isFavorite: existingEntry?.isFavorite || false,
-    twoFactorSecret: existingEntry?.twoFactorSecret || '',
+    twoFactorSecret: '',
   })
 
   const [customFields, setCustomFields] = useState<CustomField[]>(existingEntry?.customFields || [])
   const [isLoading, setIsLoading] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
   const strength = form.password ? scorePassword(form.password) : null
+
+  // Lazily unseal secrets for edit mode and clear on unmount
+  useEffect(() => {
+    let active = true
+    if (mode === 'edit' && entryId) {
+      void revealSecrets(entryId).then(secrets => {
+        if (!active) return
+        setForm(f => ({
+          ...f,
+          password: secrets.password,
+          notes: secrets.notes,
+          twoFactorSecret: secrets.twoFactorSecret || '',
+        }))
+        setCustomFields(prev =>
+          prev.map(cf =>
+            cf.type === 'password' && secrets.passwordCustomFields[cf.id] !== undefined
+              ? { ...cf, value: secrets.passwordCustomFields[cf.id] }
+              : cf
+          )
+        )
+      }).catch(() => {})
+    }
+    return () => {
+      active = false
+    }
+  }, [mode, entryId, revealSecrets])
 
   const setField = useCallback((key: string, value: string | boolean) => {
     setForm(f => ({ ...f, [key]: value }))
@@ -65,7 +89,7 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
   }, [setField])
 
   const addCustomField = () => {
-    setCustomFields(f => [...f, { id: uuidv4(), label: '', value: '', type: 'text' }])
+    setCustomFields(f => [...f, { id: crypto.randomUUID(), label: '', value: '', type: 'text' }])
   }
 
   const removeCustomField = (id: string) => {
@@ -79,7 +103,9 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
   const validate = () => {
     const newErrors: Record<string, string> = {}
     if (!form.name.trim()) newErrors.name = 'Name is required'
-    if (form.url && !isValidUrl(form.url)) newErrors.url = 'Invalid URL format'
+    if (form.url.trim() && !sanitizeSafeUrl(form.url)) {
+      newErrors.url = 'URL must start with https:// or http://'
+    }
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
@@ -91,12 +117,13 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
     setIsLoading(true)
     try {
       const tags = form.tags.split(',').map(t => t.trim()).filter(Boolean)
+      const safeUrl = form.url.trim() ? (sanitizeSafeUrl(form.url) ?? '') : ''
       const payload: Partial<VaultEntry> = {
         name: form.name.trim(),
         username: form.username.trim(),
         email: form.email.trim(),
         password: form.password,
-        url: form.url.trim(),
+        url: safeUrl,
         notes: form.notes.trim(),
         category: form.category,
         tags,
@@ -113,6 +140,7 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
         await updateEntry(entryId, payload)
         toast({ type: 'success', title: 'Entry updated', description: `${form.name} has been updated` })
       }
+      setForm(f => ({ ...f, password: '', notes: '', twoFactorSecret: '' }))
       closeModal()
     } catch (err) {
       toast({ type: 'error', title: 'Error', description: (err as Error).message })
@@ -124,7 +152,7 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
   return (
     <Modal open onOpenChange={open => !open && closeModal()}>
       <ModalContent size="lg" showClose={false}>
-        <form onSubmit={handleSubmit}>
+        <form onSubmit={handleSubmit} autoComplete="off">
           <ModalHeader>
             <div className="flex items-center justify-between">
               <ModalTitle>{mode === 'add' ? 'New Entry' : 'Edit Entry'}</ModalTitle>
@@ -135,7 +163,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
           </ModalHeader>
 
           <ModalBody className="space-y-5 max-h-[65vh] overflow-y-auto">
-            {/* Category */}
             <div className="space-y-2">
               <label className="text-sm font-medium text-foreground">Category</label>
               <div className="flex flex-wrap gap-2">
@@ -157,7 +184,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               </div>
             </div>
 
-            {/* Name */}
             <Input
               label="Name *"
               value={form.name}
@@ -167,14 +193,12 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               autoFocus
             />
 
-            {/* Credentials */}
             <div className="grid grid-cols-2 gap-4">
               <Input
                 label="Username"
                 value={form.username}
                 onChange={e => setField('username', e.target.value)}
                 placeholder="username"
-                autoComplete="off"
               />
               <Input
                 label="Email"
@@ -185,7 +209,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               />
             </div>
 
-            {/* Password */}
             <div className="space-y-2">
               <PasswordInput
                 label="Password"
@@ -201,7 +224,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               )}
             </div>
 
-            {/* URL */}
             <Input
               label="Website URL"
               type="url"
@@ -211,7 +233,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               error={errors.url}
             />
 
-            {/* Tags */}
             <Input
               label="Tags"
               value={form.tags}
@@ -220,7 +241,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               hint="Separate tags with commas"
             />
 
-            {/* Favorite toggle */}
             <div className="flex items-center gap-3">
               <button
                 type="button"
@@ -235,7 +255,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               <label className="text-sm text-foreground">Add to favorites</label>
             </div>
 
-            {/* Notes */}
             <Textarea
               label="Notes"
               value={form.notes}
@@ -244,7 +263,6 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
               rows={3}
             />
 
-            {/* Custom Fields */}
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-sm font-medium text-foreground">Custom Fields</label>
@@ -258,12 +276,21 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
                     value={field.label}
                     onChange={e => updateCustomField(field.id, { label: e.target.value })}
                     placeholder="Field name"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     className="flex h-8 w-1/3 rounded-lg border border-input bg-muted/30 px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
                   />
                   <input
+                    type={field.type === 'password' ? 'password' : 'text'}
                     value={field.value}
                     onChange={e => updateCustomField(field.id, { value: e.target.value })}
                     placeholder="Value"
+                    autoComplete="off"
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    spellCheck={false}
                     className="flex h-8 flex-1 rounded-lg border border-input bg-muted/30 px-2 text-sm text-foreground focus:outline-none focus:ring-2 focus:ring-primary/50"
                   />
                   <select
@@ -294,8 +321,4 @@ export function EntryFormModal({ mode, entryId }: EntryFormModalProps) {
       </ModalContent>
     </Modal>
   )
-}
-
-function isValidUrl(url: string): boolean {
-  try { new URL(url); return true } catch { return false }
 }

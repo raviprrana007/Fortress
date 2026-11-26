@@ -1,24 +1,28 @@
 /**
  * Vault Store — in-memory only, never persisted.
- * Stores decrypted entries ONLY while vault is unlocked.
- * Master password retained in memory for re-encryption on save.
+ * Stores scrubbed entry metadata with sensitive secrets sealed under an ephemeral session key.
+ * Never retains raw master passwords.
  */
 
 import { create } from 'zustand';
 import Fuse from 'fuse.js';
-import type { VaultEntry, VaultFilter, SortField, SortDirection, EntryCategory } from '@/types';
+import type { VaultEntry, VaultFilter, SortField, SortDirection } from '@/types';
 import {
   createEntry,
-  updateEntryInList,
+  updateSealedEntry,
   deleteEntryFromList,
   persistVault,
+  revealEntrySecrets,
 } from '@/services/vault.service';
-import { activityLogRepository } from '@/db/repository';
-import { v4 as uuidv4 } from 'uuid';
+import {
+  sealEntryForMemory,
+  deleteSealedEntry,
+  recordEncryptedActivity,
+  type SealedEntrySecrets,
+} from '@/crypto/session';
 
 interface VaultState {
   entries: VaultEntry[];
-  masterPassword: string; // held in memory for re-encryption
   isLoaded: boolean;
   isSaving: boolean;
   selectedEntryId: string | null;
@@ -28,9 +32,10 @@ interface VaultState {
 }
 
 interface VaultActions {
-  loadEntries: (entries: VaultEntry[], masterPassword: string) => void;
+  loadEntries: (entries: VaultEntry[]) => void;
   clearVault: () => void;
   addEntry: (partial: Partial<VaultEntry>) => Promise<VaultEntry>;
+  importEntries: (newEntries: VaultEntry[]) => Promise<void>;
   updateEntry: (id: string, updates: Partial<VaultEntry>) => Promise<void>;
   deleteEntry: (id: string) => Promise<void>;
   toggleFavorite: (id: string) => Promise<void>;
@@ -38,6 +43,7 @@ interface VaultActions {
   setFilter: (updates: Partial<VaultFilter>) => void;
   resetFilter: () => void;
   getEntry: (id: string) => VaultEntry | undefined;
+  revealSecrets: (id: string) => Promise<SealedEntrySecrets>;
   touchEntry: (id: string) => void;
 }
 
@@ -53,11 +59,10 @@ const DEFAULT_FILTER: VaultFilter = {
 function buildSearchIndex(entries: VaultEntry[]): Fuse<VaultEntry> {
   return new Fuse(entries, {
     keys: [
-      { name: 'name', weight: 0.4 },
+      { name: 'name', weight: 0.45 },
       { name: 'username', weight: 0.2 },
       { name: 'email', weight: 0.2 },
       { name: 'url', weight: 0.1 },
-      { name: 'notes', weight: 0.05 },
       { name: 'tags', weight: 0.05 },
     ],
     threshold: 0.3,
@@ -69,27 +74,22 @@ function buildSearchIndex(entries: VaultEntry[]): Fuse<VaultEntry> {
 function applyFilter(entries: VaultEntry[], filter: VaultFilter, index: Fuse<VaultEntry> | null): VaultEntry[] {
   let result = [...entries];
 
-  // Text search
   if (filter.search && index) {
     result = index.search(filter.search).map(r => r.item);
   }
 
-  // Category filter
   if (filter.category !== 'all') {
     result = result.filter(e => e.category === filter.category);
   }
 
-  // Tag filter
   if (filter.tag) {
     result = result.filter(e => e.tags.includes(filter.tag!));
   }
 
-  // Favorites filter
   if (filter.showFavoritesOnly) {
     result = result.filter(e => e.isFavorite);
   }
 
-  // Sort (only when not searching, search results are already ranked)
   if (!filter.search) {
     result = sortEntries(result, filter.sortField, filter.sortDirection);
   }
@@ -123,7 +123,6 @@ function sortEntries(entries: VaultEntry[], field: SortField, direction: SortDir
 
 export const useVaultStore = create<VaultState & VaultActions>()((set, get) => ({
   entries: [],
-  masterPassword: '',
   isLoaded: false,
   isSaving: false,
   selectedEntryId: null,
@@ -131,12 +130,11 @@ export const useVaultStore = create<VaultState & VaultActions>()((set, get) => (
   filteredEntries: [],
   searchIndex: null,
 
-  loadEntries: (entries, masterPassword) => {
+  loadEntries: (entries) => {
     const index = buildSearchIndex(entries);
     const filter = get().filter;
     set({
       entries,
-      masterPassword,
       isLoaded: true,
       searchIndex: index,
       filteredEntries: applyFilter(entries, filter, index),
@@ -146,8 +144,8 @@ export const useVaultStore = create<VaultState & VaultActions>()((set, get) => (
   clearVault: () => {
     set({
       entries: [],
-      masterPassword: '',
       isLoaded: false,
+      isSaving: false,
       selectedEntryId: null,
       filteredEntries: [],
       searchIndex: null,
@@ -157,7 +155,8 @@ export const useVaultStore = create<VaultState & VaultActions>()((set, get) => (
 
   addEntry: async (partial) => {
     const entry = createEntry(partial);
-    const newEntries = [...get().entries, entry];
+    const sealedEntry = await sealEntryForMemory(entry);
+    const newEntries = [...get().entries, sealedEntry];
     const index = buildSearchIndex(newEntries);
 
     set(state => ({
@@ -168,24 +167,40 @@ export const useVaultStore = create<VaultState & VaultActions>()((set, get) => (
 
     set({ isSaving: true });
     try {
-      await persistVault(newEntries, get().masterPassword);
+      await persistVault(newEntries);
     } finally {
       set({ isSaving: false });
     }
 
-    await activityLogRepository.add({
-      id: uuidv4(),
-      action: 'entry_created',
-      entryId: entry.id,
-      entryName: entry.name,
-      timestamp: Date.now(),
+    await recordEncryptedActivity('entry_created', {
+      entryId: sealedEntry.id,
+      entryName: sealedEntry.name,
     });
 
-    return entry;
+    return sealedEntry;
+  },
+
+  importEntries: async (entriesToImport) => {
+    const sealedImported = await Promise.all(entriesToImport.map(sealEntryForMemory));
+    const merged = [...get().entries, ...sealedImported];
+    const index = buildSearchIndex(merged);
+
+    set(state => ({
+      entries: merged,
+      searchIndex: index,
+      filteredEntries: applyFilter(merged, state.filter, index),
+    }));
+
+    set({ isSaving: true });
+    try {
+      await persistVault(merged);
+    } finally {
+      set({ isSaving: false });
+    }
   },
 
   updateEntry: async (id, updates) => {
-    const newEntries = updateEntryInList(get().entries, id, updates);
+    const newEntries = await updateSealedEntry(get().entries, id, updates);
     const index = buildSearchIndex(newEntries);
 
     set(state => ({
@@ -196,24 +211,22 @@ export const useVaultStore = create<VaultState & VaultActions>()((set, get) => (
 
     set({ isSaving: true });
     try {
-      await persistVault(newEntries, get().masterPassword);
+      await persistVault(newEntries);
     } finally {
       set({ isSaving: false });
     }
 
     const entry = newEntries.find(e => e.id === id);
-    await activityLogRepository.add({
-      id: uuidv4(),
-      action: 'entry_updated',
+    await recordEncryptedActivity('entry_updated', {
       entryId: id,
       entryName: entry?.name,
-      timestamp: Date.now(),
     });
   },
 
   deleteEntry: async (id) => {
     const entry = get().entries.find(e => e.id === id);
     const newEntries = deleteEntryFromList(get().entries, id);
+    deleteSealedEntry(id);
     const index = buildSearchIndex(newEntries);
 
     set(state => ({
@@ -225,17 +238,14 @@ export const useVaultStore = create<VaultState & VaultActions>()((set, get) => (
 
     set({ isSaving: true });
     try {
-      await persistVault(newEntries, get().masterPassword);
+      await persistVault(newEntries);
     } finally {
       set({ isSaving: false });
     }
 
-    await activityLogRepository.add({
-      id: uuidv4(),
-      action: 'entry_deleted',
+    await recordEncryptedActivity('entry_deleted', {
       entryId: id,
       entryName: entry?.name,
-      timestamp: Date.now(),
     });
   },
 
@@ -265,10 +275,15 @@ export const useVaultStore = create<VaultState & VaultActions>()((set, get) => (
 
   getEntry: (id) => get().entries.find(e => e.id === id),
 
+  revealSecrets: (id) => revealEntrySecrets(id),
+
   touchEntry: (id) => {
     const newEntries = get().entries.map(e =>
       e.id === id ? { ...e, lastAccessedAt: Date.now() } : e
     );
-    set({ entries: newEntries });
+    set(state => ({
+      entries: newEntries,
+      filteredEntries: applyFilter(newEntries, state.filter, state.searchIndex),
+    }));
   },
 }));

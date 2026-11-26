@@ -17,6 +17,11 @@ export interface VaultEntry {
   passwordChangedAt: number;
   strength: PasswordStrength;
   twoFactorSecret?: string;
+  // In-memory metadata flags when sensitive fields are sealed for lazy decryption
+  hasPassword?: boolean;
+  hasNotes?: boolean;
+  hasTwoFactor?: boolean;
+  passwordReuseToken?: string;
 }
 
 export type EntryCategory =
@@ -45,15 +50,30 @@ export interface PasswordStrength {
   suggestions: string[];
 }
 
-// Encrypted vault blob stored in IndexedDB
+// Encrypted vault blob stored in IndexedDB (zero plaintext metadata)
 export interface EncryptedVault {
   id: string; // always 'primary'
-  blob: string; // base64(salt || iv || ciphertext)
+  blob: string; // base64(ciphertext)
+  iv: string; // base64(12-byte GCM IV)
+  salt: string; // base64(32-byte KDF salt)
+  wrapIv: string; // base64(12-byte GCM IV for DEK wrapping)
+  wrappedDek: string; // base64(KEK-wrapped 256-bit DEK)
+  macWrapIv: string; // base64(12-byte GCM IV for MAC key wrapping)
+  wrappedMacKey: string; // base64(KEK-wrapped 256-bit HMAC-SHA256 key)
+  integrityHmac: string; // base64(HMAC-SHA256 over canonical header + iv + ciphertext)
   algorithm: 'AES-GCM-256';
-  kdf: 'argon2id' | 'pbkdf2';
+  kdf: 'pbkdf2-sha512';
+  kdfIterations: number;
   version: number;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface AuthVerifier {
+  hash: string;
+  salt: string;
+  iterations: number;
+  kdf: 'pbkdf2-sha512';
 }
 
 // Auth types
@@ -65,6 +85,12 @@ export interface AuthAccount {
   createdAt: number;
   hasWebAuthn: boolean;
   webAuthnCredentialId?: string;
+  webAuthnPrfSalt?: string;
+  webAuthnWrapIv?: string;
+  webAuthnWrappedDek?: string;
+  webAuthnMacWrapIv?: string;
+  webAuthnWrappedMacKey?: string;
+  authVerifier?: AuthVerifier;
   failedAttempts: number;
   lockedUntil?: number;
   settings: UserSettings;
@@ -97,7 +123,7 @@ export interface GeneratorOptions {
   passphraseCapitalize: boolean;
 }
 
-// Activity log
+// Activity log (decrypted in memory)
 export interface ActivityLog {
   id: string;
   action: ActivityAction;
@@ -105,6 +131,15 @@ export interface ActivityLog {
   entryName?: string;
   timestamp: number;
   metadata?: Record<string, string>;
+}
+
+// Encrypted activity log stored in IndexedDB
+export interface EncryptedActivityLog {
+  id: string;
+  iv: string;
+  blob: string;
+  order: number;
+  version: number;
 }
 
 export type ActivityAction =
@@ -120,6 +155,7 @@ export type ActivityAction =
   | 'vault_exported'
   | 'vault_imported'
   | 'settings_changed'
+  | 'master_password_changed'
   | 'biometric_enrolled'
   | 'biometric_authenticated';
 
@@ -144,8 +180,8 @@ export interface ReusedPassword {
 }
 
 // Import/Export
-export type ExportFormat = 'fortress-json' | 'csv' | 'bitwarden-json';
-export type ImportFormat = 'fortress-json' | 'csv' | 'bitwarden-json' | 'lastpass-csv' | '1password-csv' | 'chrome-csv' | 'keepass-xml';
+export type ExportFormat = 'fortress-encrypted' | 'fortress-json' | 'csv' | 'bitwarden-json';
+export type ImportFormat = 'fortress-encrypted' | 'fortress-json' | 'csv' | 'bitwarden-json' | 'lastpass-csv' | '1password-csv' | 'chrome-csv';
 
 export interface ImportResult {
   imported: number;
@@ -159,6 +195,7 @@ export type ModalType =
   | 'add-entry'
   | 'edit-entry'
   | 'delete-entry'
+  | 'delete-account'
   | 'view-entry'
   | 'generator'
   | 'import'

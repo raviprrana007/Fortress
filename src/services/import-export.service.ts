@@ -1,16 +1,188 @@
 /**
  * Import/Export Service
- * Supports multiple formats: Fortress JSON, CSV, Bitwarden JSON,
- * LastPass CSV, 1Password CSV, Chrome CSV
+ * - Defaults to AES-256-GCM encrypted Fortress backup format (`fortress-encrypted`)
+ *   which includes all vault entries (passwords/secrets), user profile, and all UserSettings.
+ * - Strict schema validation, prototype-pollution guards, URL protocol validation,
+ *   string control-char sanitization, and CSV formula-injection neutralization
+ * - Zeroizes temporary plaintext buffers after encryption/import
  */
 
-import type { VaultEntry, ImportResult, ExportFormat, ImportFormat } from '@/types';
+import type {
+  AuthAccount,
+  VaultEntry,
+  ImportResult,
+  ExportFormat,
+  ImportFormat,
+  EntryCategory,
+  CustomField,
+  UserSettings,
+} from '@/types';
 import { createEntry } from './vault.service';
-import { scorePassword } from '@/crypto/generator';
+import {
+  encryptExportPayload,
+  decryptExportPayload,
+  wipeBuffer,
+  type EncryptedExportEnvelope,
+} from '@/crypto/vault';
+import { DEFAULT_GENERATOR_OPTIONS, scorePassword } from '@/crypto/generator';
+import { sanitizeSafeUrl } from '@/utils';
+
+const MAX_IMPORT_BYTES = 10 * 1024 * 1024; // 10 MB
+const MAX_IMPORT_ENTRIES = 10_000;
+const MAX_FIELD_LEN = 16_384;
+
+const ALLOWED_CATEGORIES: ReadonlySet<EntryCategory> = new Set([
+  'login', 'card', 'identity', 'note', 'ssh-key', 'api-key', 'bank', 'crypto', 'other',
+]);
+
+const ALLOWED_CUSTOM_FIELD_TYPES: ReadonlySet<CustomField['type']> = new Set([
+  'text', 'password', 'url', 'email', 'phone',
+]);
+
+export interface FortressBackupPayload {
+  version: number;
+  exported_at: string;
+  app: 'Fortress Password Manager';
+  profile?: {
+    displayName: string;
+    email: string;
+    avatarColor: string;
+    createdAt: number;
+  };
+  settings?: UserSettings;
+  entries: VaultEntry[];
+}
+
+// ─── Sanitization & Validation Helpers ────────────────────────────────────────
+
+function sanitizeText(value: unknown, allowNewlines = false, maxLen = 2048): string {
+  if (typeof value !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  const pattern = allowNewlines ? /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g : /[\u0000-\u001F\u007F]/g;
+  return value.replace(pattern, '').slice(0, maxLen).trim();
+}
+
+function sanitizeSecret(value: unknown, maxLen = MAX_FIELD_LEN): string {
+  if (typeof value !== 'string') return '';
+  // eslint-disable-next-line no-control-regex
+  return value.replace(/\u0000/g, '').slice(0, maxLen);
+}
+
+function sanitizeCategory(value: unknown): EntryCategory {
+  if (typeof value === 'string' && ALLOWED_CATEGORIES.has(value as EntryCategory)) {
+    return value as EntryCategory;
+  }
+  return 'login';
+}
+
+function sanitizeTags(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  const tags: string[] = [];
+  for (const item of value.slice(0, 50)) {
+    const clean = sanitizeText(item, false, 64);
+    if (clean) tags.push(clean);
+  }
+  return tags;
+}
+
+function sanitizeCustomFields(value: unknown): CustomField[] {
+  if (!Array.isArray(value)) return [];
+  const fields: CustomField[] = [];
+  for (const raw of value.slice(0, 50)) {
+    if (!raw || typeof raw !== 'object') continue;
+    const obj = raw as Record<string, unknown>;
+    const type = typeof obj.type === 'string' && ALLOWED_CUSTOM_FIELD_TYPES.has(obj.type as CustomField['type'])
+      ? (obj.type as CustomField['type'])
+      : 'text';
+    const label = sanitizeText(obj.label, false, 128);
+    const val = type === 'password'
+      ? sanitizeSecret(obj.value, MAX_FIELD_LEN)
+      : type === 'url'
+        ? (sanitizeSafeUrl(String(obj.value ?? '')) ?? '')
+        : sanitizeText(obj.value, false, 2048);
+    if (label || val) {
+      fields.push({ id: crypto.randomUUID(), label, value: val, type });
+    }
+  }
+  return fields;
+}
+
+function sanitizeSettings(raw: unknown, fallback: UserSettings): UserSettings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return fallback;
+  }
+  const s = raw as Record<string, unknown>;
+  const theme = s.theme === 'dark' || s.theme === 'light' || s.theme === 'system' ? s.theme : fallback.theme;
+  const autoLockTimeout = typeof s.autoLockTimeout === 'number' && Number.isFinite(s.autoLockTimeout) && s.autoLockTimeout >= 0 && s.autoLockTimeout <= 1440
+    ? Math.floor(s.autoLockTimeout)
+    : fallback.autoLockTimeout;
+  const clipboardClearTimeout = typeof s.clipboardClearTimeout === 'number' && Number.isFinite(s.clipboardClearTimeout) && s.clipboardClearTimeout >= 0 && s.clipboardClearTimeout <= 600
+    ? Math.floor(s.clipboardClearTimeout)
+    : fallback.clipboardClearTimeout;
+  const defaultGeneratorLength = typeof s.defaultGeneratorLength === 'number' && Number.isFinite(s.defaultGeneratorLength) && s.defaultGeneratorLength >= 4 && s.defaultGeneratorLength <= 256
+    ? Math.floor(s.defaultGeneratorLength)
+    : fallback.defaultGeneratorLength;
+
+  const genRaw = (s.defaultGeneratorOptions && typeof s.defaultGeneratorOptions === 'object')
+    ? (s.defaultGeneratorOptions as Record<string, unknown>)
+    : {};
+
+  return {
+    theme,
+    autoLockTimeout,
+    clipboardClearTimeout,
+    defaultGeneratorLength,
+    defaultGeneratorOptions: {
+      ...DEFAULT_GENERATOR_OPTIONS,
+      length: typeof genRaw.length === 'number' ? Math.max(4, Math.min(256, Math.floor(genRaw.length))) : DEFAULT_GENERATOR_OPTIONS.length,
+      uppercase: typeof genRaw.uppercase === 'boolean' ? genRaw.uppercase : DEFAULT_GENERATOR_OPTIONS.uppercase,
+      lowercase: typeof genRaw.lowercase === 'boolean' ? genRaw.lowercase : DEFAULT_GENERATOR_OPTIONS.lowercase,
+      numbers: typeof genRaw.numbers === 'boolean' ? genRaw.numbers : DEFAULT_GENERATOR_OPTIONS.numbers,
+      symbols: typeof genRaw.symbols === 'boolean' ? genRaw.symbols : DEFAULT_GENERATOR_OPTIONS.symbols,
+      excludeAmbiguous: typeof genRaw.excludeAmbiguous === 'boolean' ? genRaw.excludeAmbiguous : DEFAULT_GENERATOR_OPTIONS.excludeAmbiguous,
+      customSymbols: typeof genRaw.customSymbols === 'string' ? sanitizeText(genRaw.customSymbols, false, 64) : DEFAULT_GENERATOR_OPTIONS.customSymbols,
+      mode: genRaw.mode === 'password' || genRaw.mode === 'passphrase' || genRaw.mode === 'pin' ? genRaw.mode : DEFAULT_GENERATOR_OPTIONS.mode,
+      passphraseWords: typeof genRaw.passphraseWords === 'number' ? Math.max(3, Math.min(20, Math.floor(genRaw.passphraseWords))) : DEFAULT_GENERATOR_OPTIONS.passphraseWords,
+      passphraseSeparator: typeof genRaw.passphraseSeparator === 'string' ? sanitizeText(genRaw.passphraseSeparator, false, 3) || '-' : DEFAULT_GENERATOR_OPTIONS.passphraseSeparator,
+      passphraseCapitalize: typeof genRaw.passphraseCapitalize === 'boolean' ? genRaw.passphraseCapitalize : DEFAULT_GENERATOR_OPTIONS.passphraseCapitalize,
+    },
+    requireReauthForReveal: typeof s.requireReauthForReveal === 'boolean' ? s.requireReauthForReveal : fallback.requireReauthForReveal,
+    requireReauthForCopy: typeof s.requireReauthForCopy === 'boolean' ? s.requireReauthForCopy : fallback.requireReauthForCopy,
+    requireReauthForExport: typeof s.requireReauthForExport === 'boolean' ? s.requireReauthForExport : fallback.requireReauthForExport,
+    language: typeof s.language === 'string' ? sanitizeText(s.language, false, 16) || 'en' : fallback.language,
+    twoFactorEnabled: typeof s.twoFactorEnabled === 'boolean' ? s.twoFactorEnabled : fallback.twoFactorEnabled,
+  };
+}
 
 // ─── Export ───────────────────────────────────────────────────────────────────
 
-export function exportVault(entries: VaultEntry[], format: ExportFormat): string {
+export async function exportVaultEncrypted(
+  entries: VaultEntry[],
+  masterPassword: string,
+  account?: AuthAccount | null
+): Promise<string> {
+  if (!masterPassword) {
+    throw new Error('Master password is required to encrypt backup');
+  }
+  const payload: FortressBackupPayload = {
+    version: 2,
+    exported_at: new Date().toISOString(),
+    app: 'Fortress Password Manager',
+    profile: account ? {
+      displayName: account.displayName,
+      email: account.email,
+      avatarColor: account.avatarColor,
+      createdAt: account.createdAt,
+    } : undefined,
+    settings: account?.settings,
+    entries: entries.map(e => ({ ...e })),
+  };
+  const envelope = await encryptExportPayload(payload, masterPassword);
+  payload.entries.length = 0;
+  return JSON.stringify(envelope, null, 2);
+}
+
+export function exportVault(entries: VaultEntry[], format: Exclude<ExportFormat, 'fortress-encrypted'>): string {
   switch (format) {
     case 'fortress-json':
       return exportFortressJson(entries);
@@ -26,7 +198,7 @@ export function exportVault(entries: VaultEntry[], format: ExportFormat): string
 function exportFortressJson(entries: VaultEntry[]): string {
   return JSON.stringify(
     {
-      version: 1,
+      version: 2,
       exported_at: new Date().toISOString(),
       app: 'Fortress Password Manager',
       entries: entries.map(e => ({ ...e })),
@@ -54,7 +226,11 @@ function exportCSV(entries: VaultEntry[]): string {
 
 function csvEscape(value: string): string {
   if (!value) return '""';
-  const escaped = value.replace(/"/g, '""');
+  let safe = value;
+  if (/^[=+\-@\t\r]/.test(safe)) {
+    safe = `'${safe}`;
+  }
+  const escaped = safe.replace(/"/g, '""');
   return `"${escaped}"`;
 }
 
@@ -79,143 +255,389 @@ function exportBitwardenJson(entries: VaultEntry[]): string {
   return JSON.stringify({ encrypted: false, items }, null, 2);
 }
 
-// ─── Import ───────────────────────────────────────────────────────────────────
+// ─── Full Vault Backup Restore (for Existing Vault Login) ─────────────────────
+
+export function inspectEncryptedBackupFile(rawBytes: Uint8Array): {
+  exportedAt: string;
+  algorithm: string;
+  kdf: string;
+  kdfIterations: number;
+} {
+  if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_IMPORT_BYTES) {
+    throw new Error('Backup file is empty or exceeds 10 MB limit.');
+  }
+  const parsed = JSON.parse(new TextDecoder().decode(rawBytes)) as Partial<EncryptedExportEnvelope>;
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    parsed.format !== 'fortress-encrypted-v2' ||
+    parsed.version !== 2 ||
+    parsed.algorithm !== 'AES-GCM-256' ||
+    parsed.kdf !== 'pbkdf2-sha512' ||
+    typeof parsed.salt !== 'string' ||
+    typeof parsed.iv !== 'string' ||
+    typeof parsed.blob !== 'string'
+  ) {
+    throw new Error('Invalid Fortress encrypted backup file. Please select a valid .json backup.');
+  }
+  return {
+    exportedAt: parsed.exportedAt || '',
+    algorithm: parsed.algorithm,
+    kdf: parsed.kdf,
+    kdfIterations: parsed.kdfIterations ?? 600_000,
+  };
+}
+
+export async function decryptAndValidateBackup(
+  rawBytes: Uint8Array,
+  password: string,
+  defaultSettings: UserSettings
+): Promise<{
+  entries: VaultEntry[];
+  profile: { displayName: string; email: string; avatarColor?: string; createdAt?: number };
+  settings: UserSettings;
+}> {
+  if (!password) {
+    throw new Error('Master password is required to unlock this backup.');
+  }
+  if (rawBytes.byteLength === 0 || rawBytes.byteLength > MAX_IMPORT_BYTES) {
+    throw new Error('Backup file is empty or exceeds 10 MB limit.');
+  }
+
+  let content = new TextDecoder().decode(rawBytes);
+  try {
+    const envelope = JSON.parse(content) as EncryptedExportEnvelope;
+    const decrypted = await decryptExportPayload<FortressBackupPayload>(envelope, password);
+    if (!decrypted || typeof decrypted !== 'object' || !Array.isArray(decrypted.entries)) {
+      throw new Error('Corrupted backup payload.');
+    }
+    if (decrypted.entries.length > MAX_IMPORT_ENTRIES) {
+      throw new Error(`Backup exceeds maximum of ${MAX_IMPORT_ENTRIES} entries.`);
+    }
+
+    const sanitizedEntries: VaultEntry[] = [];
+    for (const raw of decrypted.entries) {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+      const obj = raw as unknown as Record<string, unknown>;
+      const name = sanitizeText(obj.name, false, 256);
+      if (!name) continue;
+      const pwd = sanitizeSecret(obj.password, MAX_FIELD_LEN);
+      const safeUrl = typeof obj.url === 'string' && obj.url.trim()
+        ? (sanitizeSafeUrl(obj.url) ?? '')
+        : '';
+
+      sanitizedEntries.push({
+        id: typeof obj.id === 'string' && obj.id ? sanitizeText(obj.id, false, 128) : crypto.randomUUID(),
+        name,
+        username: sanitizeText(obj.username, false, 512),
+        email: sanitizeText(obj.email, false, 512),
+        password: pwd,
+        url: safeUrl,
+        notes: sanitizeText(obj.notes, true, MAX_FIELD_LEN),
+        category: sanitizeCategory(obj.category),
+        tags: sanitizeTags(obj.tags),
+        isFavorite: Boolean(obj.isFavorite),
+        customFields: sanitizeCustomFields(obj.customFields),
+        createdAt: typeof obj.createdAt === 'number' ? obj.createdAt : Date.now(),
+        updatedAt: typeof obj.updatedAt === 'number' ? obj.updatedAt : Date.now(),
+        lastAccessedAt: typeof obj.lastAccessedAt === 'number' ? obj.lastAccessedAt : Date.now(),
+        passwordChangedAt: typeof obj.passwordChangedAt === 'number' ? obj.passwordChangedAt : Date.now(),
+        strength: scorePassword(pwd),
+        twoFactorSecret: typeof obj.twoFactorSecret === 'string'
+          ? sanitizeText(obj.twoFactorSecret, false, 512) || undefined
+          : undefined,
+      });
+    }
+
+    const profRaw = decrypted.profile && typeof decrypted.profile === 'object'
+      ? decrypted.profile
+      : undefined;
+
+    const profile = {
+      displayName: sanitizeText(profRaw?.displayName, false, 128) || 'Fortress User',
+      email: sanitizeText(profRaw?.email, false, 256),
+      avatarColor: typeof profRaw?.avatarColor === 'string' ? sanitizeText(profRaw.avatarColor, false, 64) : undefined,
+      createdAt: typeof profRaw?.createdAt === 'number' ? profRaw.createdAt : undefined,
+    };
+
+    const settings = sanitizeSettings(decrypted.settings, defaultSettings);
+    decrypted.entries.length = 0;
+
+    return { entries: sanitizedEntries, profile, settings };
+  } finally {
+    content = '';
+    wipeBuffer(rawBytes);
+  }
+}
+
+// ─── Import (Merging entries into active vault) ───────────────────────────────
 
 export async function importVault(
-  content: string,
+  rawBytes: Uint8Array,
   format: ImportFormat,
-  existingEntries: VaultEntry[]
+  existingEntries: VaultEntry[],
+  passphrase?: string
 ): Promise<ImportResult> {
+  if (rawBytes.byteLength === 0) {
+    return { imported: 0, skipped: 0, errors: ['Import file is empty'], entries: [] };
+  }
+  if (rawBytes.byteLength > MAX_IMPORT_BYTES) {
+    return { imported: 0, skipped: 0, errors: ['Import file exceeds 10 MB safety limit'], entries: [] };
+  }
+
+  let content = new TextDecoder().decode(rawBytes);
   try {
     switch (format) {
+      case 'fortress-encrypted': {
+        if (!passphrase) {
+          throw new Error('Password is required to decrypt Fortress encrypted backup');
+        }
+        const parsedEnvelope = JSON.parse(content) as EncryptedExportEnvelope;
+        const decrypted = await decryptExportPayload<{ entries?: unknown[] }>(parsedEnvelope, passphrase);
+        return validateAndMapFortressEntries(decrypted.entries, existingEntries);
+      }
       case 'fortress-json':
         return importFortressJson(content, existingEntries);
       case 'bitwarden-json':
         return importBitwardenJson(content, existingEntries);
       case 'csv':
       case 'chrome-csv':
-        return importCSV(content, existingEntries);
       case 'lastpass-csv':
-        return importLastPassCSV(content, existingEntries);
       case '1password-csv':
-        return importOnePasswordCSV(content, existingEntries);
+        return importCSV(content, existingEntries);
       default:
         throw new Error(`Unsupported import format: ${format}`);
     }
   } catch (err) {
     return { imported: 0, skipped: 0, errors: [(err as Error).message], entries: [] };
+  } finally {
+    content = '';
+    wipeBuffer(rawBytes);
   }
+}
+
+function validateAndMapFortressEntries(rawEntries: unknown, existing: VaultEntry[]): ImportResult {
+  if (!Array.isArray(rawEntries)) {
+    throw new Error('Invalid Fortress JSON format: missing entries array');
+  }
+  if (rawEntries.length > MAX_IMPORT_ENTRIES) {
+    throw new Error(`Import exceeds maximum of ${MAX_IMPORT_ENTRIES} entries`);
+  }
+
+  const importedEntries: VaultEntry[] = [];
+  const errors: string[] = [];
+  let skipped = 0;
+  const existingIds = new Set(existing.map(e => e.id));
+
+  for (let i = 0; i < rawEntries.length; i++) {
+    const raw = rawEntries[i];
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      errors.push(`Entry ${i + 1}: invalid record structure`);
+      continue;
+    }
+    const obj = raw as Record<string, unknown>;
+    if (typeof obj.id === 'string' && existingIds.has(obj.id)) {
+      skipped++;
+      continue;
+    }
+
+    const name = sanitizeText(obj.name, false, 256);
+    if (!name) {
+      errors.push(`Entry ${i + 1}: missing entry name`);
+      continue;
+    }
+
+    const safeUrl = typeof obj.url === 'string' && obj.url.trim()
+      ? (sanitizeSafeUrl(obj.url) ?? '')
+      : '';
+
+    const entry = createEntry({
+      name,
+      username: sanitizeText(obj.username, false, 512),
+      email: sanitizeText(obj.email, false, 512),
+      password: sanitizeSecret(obj.password, MAX_FIELD_LEN),
+      url: safeUrl,
+      notes: sanitizeText(obj.notes, true, MAX_FIELD_LEN),
+      category: sanitizeCategory(obj.category),
+      tags: sanitizeTags(obj.tags),
+      isFavorite: Boolean(obj.isFavorite),
+      customFields: sanitizeCustomFields(obj.customFields),
+      twoFactorSecret: typeof obj.twoFactorSecret === 'string'
+        ? sanitizeText(obj.twoFactorSecret, false, 512) || undefined
+        : undefined,
+    });
+    importedEntries.push(entry);
+  }
+
+  return { imported: importedEntries.length, skipped, errors, entries: importedEntries };
 }
 
 function importFortressJson(content: string, existing: VaultEntry[]): ImportResult {
-  const data = JSON.parse(content);
-  if (!data.entries || !Array.isArray(data.entries)) {
+  const data = JSON.parse(content) as Record<string, unknown>;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error('Invalid Fortress JSON format');
   }
-
-  const result: ImportResult = { imported: 0, skipped: 0, errors: [], entries: [...existing] };
-  const existingIds = new Set(existing.map(e => e.id));
-
-  for (const raw of data.entries) {
-    if (existingIds.has(raw.id)) { result.skipped++; continue; }
-    const entry = createEntry(raw);
-    result.entries.push(entry);
-    result.imported++;
-  }
-  return result;
+  return validateAndMapFortressEntries(data.entries, existing);
 }
 
 function importBitwardenJson(content: string, existing: VaultEntry[]): ImportResult {
-  const data = JSON.parse(content);
-  if (!data.items || !Array.isArray(data.items)) {
+  const data = JSON.parse(content) as Record<string, unknown>;
+  if (!data || typeof data !== 'object' || !Array.isArray(data.items)) {
     throw new Error('Invalid Bitwarden JSON format');
   }
-
-  const result: ImportResult = { imported: 0, skipped: 0, errors: [], entries: [...existing] };
-
-  for (const item of data.items) {
-    try {
-      const entry = createEntry({
-        name: item.name || 'Imported Entry',
-        username: item.login?.username || '',
-        email: '',
-        password: item.login?.password || '',
-        url: item.login?.uris?.[0]?.uri || '',
-        notes: item.notes || '',
-        category: 'login',
-        isFavorite: item.favorite || false,
-        twoFactorSecret: item.login?.totp || undefined,
-      });
-      result.entries.push(entry);
-      result.imported++;
-    } catch (e) {
-      result.errors.push(`Failed to import "${item.name}": ${(e as Error).message}`);
-    }
+  if (data.encrypted === true) {
+    throw new Error('Encrypted Bitwarden JSON is not supported directly; export unencrypted JSON or Fortress Encrypted JSON');
   }
-  return result;
+  if (data.items.length > MAX_IMPORT_ENTRIES) {
+    throw new Error(`Import exceeds maximum of ${MAX_IMPORT_ENTRIES} entries`);
+  }
+
+  const importedEntries: VaultEntry[] = [];
+  const errors: string[] = [];
+  const existingKeys = new Set(existing.map(e => `${e.name}|${e.username}|${e.url}`));
+  let skipped = 0;
+
+  for (let i = 0; i < data.items.length; i++) {
+    const item = data.items[i];
+    if (!item || typeof item !== 'object') {
+      errors.push(`Item ${i + 1}: invalid record`);
+      continue;
+    }
+    const obj = item as Record<string, unknown>;
+    const login = (obj.login && typeof obj.login === 'object') ? (obj.login as Record<string, unknown>) : {};
+    const uris = Array.isArray(login.uris) ? login.uris : [];
+    const firstUri = uris[0] && typeof uris[0] === 'object' ? (uris[0] as Record<string, unknown>).uri : '';
+
+    const name = sanitizeText(obj.name, false, 256) || `Imported Entry ${i + 1}`;
+    const username = sanitizeText(login.username, false, 512);
+    const url = typeof firstUri === 'string' ? (sanitizeSafeUrl(firstUri) ?? '') : '';
+
+    if (existingKeys.has(`${name}|${username}|${url}`)) {
+      skipped++;
+      continue;
+    }
+
+    const entry = createEntry({
+      name,
+      username,
+      email: '',
+      password: sanitizeSecret(login.password, MAX_FIELD_LEN),
+      url,
+      notes: sanitizeText(obj.notes, true, MAX_FIELD_LEN),
+      category: 'login',
+      isFavorite: Boolean(obj.favorite),
+      twoFactorSecret: typeof login.totp === 'string'
+        ? sanitizeText(login.totp, false, 512) || undefined
+        : undefined,
+    });
+    importedEntries.push(entry);
+  }
+
+  return { imported: importedEntries.length, skipped, errors, entries: importedEntries };
 }
 
-function parseCSVLine(line: string): string[] {
-  const result: string[] = [];
-  let current = '';
+function parseCSVRecords(content: string): string[][] {
+  const records: string[][] = [];
+  let row: string[] = [];
+  let field = '';
   let inQuotes = false;
 
-  for (let i = 0; i < line.length; i++) {
-    if (line[i] === '"') {
-      if (inQuotes && line[i + 1] === '"') { current += '"'; i++; }
-      else inQuotes = !inQuotes;
-    } else if (line[i] === ',' && !inQuotes) {
-      result.push(current);
-      current = '';
+  for (let i = 0; i < content.length; i++) {
+    const ch = content[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (content[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(field);
+      field = '';
+    } else if (ch === '\r' || ch === '\n') {
+      if (ch === '\r' && content[i + 1] === '\n') i++;
+      row.push(field);
+      field = '';
+      if (row.some(cell => cell.trim() !== '')) {
+        records.push(row);
+      }
+      row = [];
     } else {
-      current += line[i];
+      field += ch;
     }
   }
-  result.push(current);
-  return result;
+
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    if (row.some(cell => cell.trim() !== '')) {
+      records.push(row);
+    }
+  }
+
+  return records;
 }
+
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function importCSV(content: string, existing: VaultEntry[]): ImportResult {
-  const lines = content.split('\n').filter(l => l.trim());
-  if (lines.length < 2) throw new Error('CSV file is empty or has only headers');
+  const records = parseCSVRecords(content);
+  if (records.length < 2) {
+    throw new Error('CSV file is empty or has only headers');
+  }
+  if (records.length - 1 > MAX_IMPORT_ENTRIES) {
+    throw new Error(`CSV exceeds maximum of ${MAX_IMPORT_ENTRIES} entries`);
+  }
 
-  const headers = parseCSVLine(lines[0]).map(h => h.toLowerCase().trim());
-  const result: ImportResult = { imported: 0, skipped: 0, errors: [], entries: [...existing] };
+  const headers = records[0].map(h => sanitizeText(h, false, 64).toLowerCase());
+  const importedEntries: VaultEntry[] = [];
+  const errors: string[] = [];
+  const existingKeys = new Set(existing.map(e => `${e.name}|${e.username}|${e.url}`));
+  let skipped = 0;
 
-  // Chrome CSV: name,url,username,password
-  // Generic: name,username,email,password,url,notes,...
-  for (let i = 1; i < lines.length; i++) {
+  for (let i = 1; i < records.length; i++) {
     try {
-      const values = parseCSVLine(lines[i]);
-      const row: Record<string, string> = {};
-      headers.forEach((h, idx) => { row[h] = values[idx] || ''; });
+      const values = records[i];
+      const row: Record<string, string> = Object.create(null) as Record<string, string>;
+      headers.forEach((h, idx) => {
+        if (!h || FORBIDDEN_KEYS.has(h)) return;
+        row[h] = values[idx] ?? '';
+      });
+
+      const name = sanitizeText(row.name || row.title || row.site, false, 256) || `Import ${i}`;
+      const username = sanitizeText(row.username || row.user || row.login, false, 512);
+      const email = sanitizeText(row.email, false, 512);
+      const rawUrl = row.url || row.website || row.site_url || '';
+      const url = rawUrl ? (sanitizeSafeUrl(rawUrl) ?? '') : '';
+
+      if (existingKeys.has(`${name}|${username}|${url}`)) {
+        skipped++;
+        continue;
+      }
 
       const entry = createEntry({
-        name: row.name || row.title || row.site || `Import ${i}`,
-        username: row.username || row.user || row.login || '',
-        email: row.email || '',
-        password: row.password || row.pass || '',
-        url: row.url || row.website || row.site_url || '',
-        notes: row.notes || row.note || row.comment || '',
-        category: 'login',
+        name,
+        username,
+        email,
+        password: sanitizeSecret(row.password || row.pass, MAX_FIELD_LEN),
+        url,
+        notes: sanitizeText(row.notes || row.note || row.extra || row.comment, true, MAX_FIELD_LEN),
+        category: sanitizeCategory(row.category),
+        tags: row.tags ? row.tags.split(';').map(t => sanitizeText(t, false, 64)).filter(Boolean) : [],
+        isFavorite: row.favorite === 'true' || row.fav === '1',
       });
-      result.entries.push(entry);
-      result.imported++;
+      importedEntries.push(entry);
     } catch (e) {
-      result.errors.push(`Row ${i + 1}: ${(e as Error).message}`);
+      errors.push(`Row ${i + 1}: ${(e as Error).message}`);
     }
   }
-  return result;
-}
 
-function importLastPassCSV(content: string, existing: VaultEntry[]): ImportResult {
-  // LastPass: url,username,password,extra,name,grouping,fav
-  return importCSV(content, existing);
-}
-
-function importOnePasswordCSV(content: string, existing: VaultEntry[]): ImportResult {
-  // 1Password: Title,Username,Password,URL,Notes,Type
-  return importCSV(content, existing);
+  return { imported: importedEntries.length, skipped, errors, entries: importedEntries };
 }
 
 export function downloadFile(content: string, filename: string, mimeType: string): void {
@@ -224,6 +646,7 @@ export function downloadFile(content: string, filename: string, mimeType: string
   const a = document.createElement('a');
   a.href = url;
   a.download = filename;
+  a.rel = 'noopener';
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

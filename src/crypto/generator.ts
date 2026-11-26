@@ -1,6 +1,6 @@
 /**
  * Password & Passphrase Generator
- * Cryptographically secure using crypto.getRandomValues()
+ * Cryptographically secure using crypto.getRandomValues() with unbiased rejection sampling.
  */
 
 import type { GeneratorOptions, PasswordStrength } from '@/types';
@@ -61,58 +61,92 @@ const WORD_LIST = [
   'zebra','zenith','zero','zone',
 ];
 
-function secureRandom(max: number): number {
+const UINT32_RANGE = 0x100000000; // 2^32
+
+/**
+ * Unbiased CSPRNG integer in [0, max) using strict rejection sampling.
+ */
+export function secureRandomInt(max: number): number {
+  if (!Number.isInteger(max) || max <= 0 || max > UINT32_RANGE) {
+    throw new RangeError(`Invalid secureRandomInt bound: ${max}`);
+  }
+  if (max === 1) return 0;
+
   const bytes = new Uint32Array(1);
-  const limit = 0xFFFFFFFF - (0xFFFFFFFF % max);
+  const limit = UINT32_RANGE - (UINT32_RANGE % max);
   let value: number;
-  do {
-    crypto.getRandomValues(bytes);
-    value = bytes[0];
-  } while (value > limit);
-  return value % max;
+  try {
+    do {
+      crypto.getRandomValues(bytes);
+      value = bytes[0];
+    } while (value >= limit);
+    return value % max;
+  } finally {
+    bytes.fill(0);
+  }
 }
 
-function secureChoice<T>(arr: T[]): T {
-  return arr[secureRandom(arr.length)];
+export function secureChoice<T>(arr: readonly T[]): T {
+  if (arr.length === 0) {
+    throw new Error('Cannot choose from an empty array');
+  }
+  return arr[secureRandomInt(arr.length)];
 }
 
 export function generatePassword(options: GeneratorOptions): string {
   if (options.mode === 'passphrase') {
     return generatePassphrase(options);
   }
+
+  const targetLength = Math.max(4, Math.min(256, Math.floor(options.length || 20)));
   if (options.mode === 'pin') {
-    return Array.from({ length: options.length }, () => secureChoice(NUMBERS.split(''))).join('');
+    return Array.from({ length: targetLength }, () => secureChoice(NUMBERS.split(''))).join('');
   }
 
   let charset = '';
-  if (options.uppercase) charset += UPPERCASE;
-  if (options.lowercase) charset += LOWERCASE;
-  if (options.numbers) charset += NUMBERS;
-  if (options.symbols) charset += (options.customSymbols || SYMBOLS);
-
-  if (options.excludeAmbiguous) {
-    charset = charset.split('').filter(c => !AMBIGUOUS.includes(c)).join('');
-  }
-
-  if (!charset) charset = LOWERCASE + NUMBERS;
-
-  // Ensure at least one character from each required charset
   const required: string[] = [];
-  if (options.uppercase) required.push(secureChoice(getFilteredChars(UPPERCASE, options.excludeAmbiguous)));
-  if (options.lowercase) required.push(secureChoice(getFilteredChars(LOWERCASE, options.excludeAmbiguous)));
-  if (options.numbers) required.push(secureChoice(getFilteredChars(NUMBERS, options.excludeAmbiguous)));
+
+  if (options.uppercase) {
+    const chars = getFilteredChars(UPPERCASE, options.excludeAmbiguous);
+    if (chars.length > 0) {
+      charset += chars.join('');
+      required.push(secureChoice(chars));
+    }
+  }
+  if (options.lowercase) {
+    const chars = getFilteredChars(LOWERCASE, options.excludeAmbiguous);
+    if (chars.length > 0) {
+      charset += chars.join('');
+      required.push(secureChoice(chars));
+    }
+  }
+  if (options.numbers) {
+    const chars = getFilteredChars(NUMBERS, options.excludeAmbiguous);
+    if (chars.length > 0) {
+      charset += chars.join('');
+      required.push(secureChoice(chars));
+    }
+  }
   if (options.symbols) {
-    const syms = options.customSymbols || SYMBOLS;
-    required.push(secureChoice(syms.split('')));
+    const syms = getFilteredChars(options.customSymbols || SYMBOLS, options.excludeAmbiguous);
+    if (syms.length > 0) {
+      charset += syms.join('');
+      required.push(secureChoice(syms));
+    }
   }
 
-  const remaining = Array.from({ length: Math.max(0, options.length - required.length) }, () =>
-    secureChoice(charset.split(''))
+  if (!charset) {
+    charset = LOWERCASE + NUMBERS;
+  }
+
+  const charsetArr = charset.split('');
+  const trimmedRequired = fisherYatesShuffle(required).slice(0, targetLength);
+  const remaining = Array.from(
+    { length: Math.max(0, targetLength - trimmedRequired.length) },
+    () => secureChoice(charsetArr)
   );
 
-  // Shuffle required + remaining together
-  const all = [...required, ...remaining];
-  return fisherYatesShuffle(all).join('');
+  return fisherYatesShuffle([...trimmedRequired, ...remaining]).join('');
 }
 
 function getFilteredChars(charset: string, excludeAmbiguous: boolean): string[] {
@@ -122,22 +156,23 @@ function getFilteredChars(charset: string, excludeAmbiguous: boolean): string[] 
 function fisherYatesShuffle<T>(arr: T[]): T[] {
   const result = [...arr];
   for (let i = result.length - 1; i > 0; i--) {
-    const j = secureRandom(i + 1);
+    const j = secureRandomInt(i + 1);
     [result[i], result[j]] = [result[j], result[i]];
   }
   return result;
 }
 
 function generatePassphrase(options: GeneratorOptions): string {
+  const wordCount = Math.max(3, Math.min(20, Math.floor(options.passphraseWords || 4)));
   const words: string[] = [];
-  for (let i = 0; i < options.passphraseWords; i++) {
+  for (let i = 0; i < wordCount; i++) {
     let word = secureChoice(WORD_LIST);
     if (options.passphraseCapitalize) {
       word = word.charAt(0).toUpperCase() + word.slice(1);
     }
     words.push(word);
   }
-  return words.join(options.passphraseSeparator);
+  return words.join(options.passphraseSeparator ?? '-');
 }
 
 // ─── Entropy Calculation ──────────────────────────────────────────────────────
@@ -157,7 +192,6 @@ function estimateCharsetSize(password: string): number {
 }
 
 export function crackTimeFromEntropy(entropy: number): string {
-  // Assuming 1 billion guesses/second (modern GPU cluster)
   const guessesPerSecond = 1e9;
   const avgGuesses = Math.pow(2, entropy) / 2;
   const seconds = avgGuesses / guessesPerSecond;
@@ -180,7 +214,6 @@ export function scorePassword(password: string): PasswordStrength {
   const entropy = calculateEntropy(password);
   const crackTime = crackTimeFromEntropy(entropy);
 
-  // Pattern-based penalties
   const hasUppercase = /[A-Z]/.test(password);
   const hasLowercase = /[a-z]/.test(password);
   const hasNumbers = /[0-9]/.test(password);

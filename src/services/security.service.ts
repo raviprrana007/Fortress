@@ -1,18 +1,22 @@
 /**
  * Security Analysis Service
- * Analyzes vault entries for security issues and computes an overall score.
+ * Analyzes vault entries for security issues and computes an overall score
+ * without requiring plaintext passwords in store memory.
  */
 
 import type { VaultEntry, SecurityReport, ReusedPassword } from '@/types';
+import { constantTimeEqualStrings, wipeBuffer } from '@/crypto/vault';
 
 const WEAK_SCORE_THRESHOLD = 2;
 const OLD_PASSWORD_DAYS = 90;
 
+export type BreachCheckResult = 'breached' | 'safe' | 'unavailable';
+
 // ─── HIBP Breach Check (k-anonymity) ─────────────────────────────────────────
 
-export async function checkPasswordBreached(password: string): Promise<boolean> {
+export async function checkPasswordBreached(password: string): Promise<BreachCheckResult> {
+  const msgBuffer = new TextEncoder().encode(password);
   try {
-    const msgBuffer = new TextEncoder().encode(password);
     const hashBuffer = await crypto.subtle.digest('SHA-1', msgBuffer);
     const hashArray = Array.from(new Uint8Array(hashBuffer));
     const hashHex = hashArray.map(b => b.toString(16).padStart(2, '0')).join('').toUpperCase();
@@ -24,20 +28,23 @@ export async function checkPasswordBreached(password: string): Promise<boolean> 
       headers: { 'Add-Padding': 'true' },
     });
 
-    if (!response.ok) return false;
+    if (!response.ok) return 'unavailable';
 
     const text = await response.text();
     const lines = text.split('\n');
 
     for (const line of lines) {
       const [lineSuffix, count] = line.split(':');
-      if (lineSuffix.trim().toUpperCase() === suffix && parseInt(count) > 0) {
-        return true;
+      if (lineSuffix && constantTimeEqualStrings(lineSuffix.trim().toUpperCase(), suffix) && parseInt(count, 10) > 0) {
+        return 'breached';
       }
     }
-    return false;
+    return 'safe';
   } catch {
-    return false; // Fail safe — don't block on network error
+    // Expected when offline or when strict CSP connect-src 'self' blocks external requests
+    return 'unavailable';
+  } finally {
+    wipeBuffer(msgBuffer);
   }
 }
 
@@ -72,19 +79,15 @@ export function analyzeVaultSecurity(entries: VaultEntry[]): SecurityReport {
   const weakCount = entries.filter(e => e.strength.score === 2).length;
   const veryWeakCount = entries.filter(e => e.strength.score <= 1).length;
 
-  // Score calculation
   let score = 100;
 
-  // Deduct for weak passwords (up to 40 points)
   const weakPct = weakPasswords.length / entries.length;
   score -= Math.round(weakPct * 40);
 
-  // Deduct for reused passwords (up to 25 points)
   const reusedCount = reusedPasswords.reduce((acc, r) => acc + r.entries.length, 0);
   const reusedPct = Math.min(reusedCount / entries.length, 1);
   score -= Math.round(reusedPct * 25);
 
-  // Deduct for old passwords (up to 15 points)
   const oldPct = oldPasswords.length / entries.length;
   score -= Math.round(oldPct * 15);
 
@@ -106,19 +109,20 @@ export function analyzeVaultSecurity(entries: VaultEntry[]): SecurityReport {
 }
 
 function findReusedPasswords(entries: VaultEntry[]): ReusedPassword[] {
-  const passwordMap = new Map<string, VaultEntry[]>();
+  const tokenMap = new Map<string, VaultEntry[]>();
 
   for (const entry of entries) {
-    if (!entry.password) continue;
-    if (!passwordMap.has(entry.password)) {
-      passwordMap.set(entry.password, []);
+    const token = entry.passwordReuseToken || entry.password;
+    if (!token) continue;
+    if (!tokenMap.has(token)) {
+      tokenMap.set(token, []);
     }
-    passwordMap.get(entry.password)!.push(entry);
+    tokenMap.get(token)!.push(entry);
   }
 
-  return Array.from(passwordMap.entries())
-    .filter(([, list]) => list.length > 1)
-    .map(([password, entries]) => ({ password, entries }))
+  return Array.from(tokenMap.values())
+    .filter(list => list.length > 1)
+    .map(group => ({ password: '', entries: group }))
     .sort((a, b) => b.entries.length - a.entries.length);
 }
 

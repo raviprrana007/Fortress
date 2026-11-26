@@ -1,10 +1,9 @@
 import React, { useState, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { Eye, EyeOff, Copy, RefreshCw, Check } from 'lucide-react'
-import { Button } from './Button'
-import { cn } from '@/utils'
-import { copyToClipboard } from '@/utils'
+import { cn, copyToClipboard } from '@/utils'
 import { useUIStore } from '@/store/ui.store'
+import { useAuthStore } from '@/store/auth.store'
 
 interface PasswordInputProps {
   value: string
@@ -31,6 +30,9 @@ export function PasswordInput({
   const [revealed, setRevealed] = useState(false)
   const [copied, setCopied] = useState(false)
   const { requestReauth } = useUIStore()
+  const { account } = useAuthStore()
+
+  const clearTimeoutMs = (account?.settings.clipboardClearTimeout ?? 30) * 1000
 
   const handleReveal = useCallback(() => {
     if (requireReauth && !revealed) {
@@ -41,10 +43,10 @@ export function PasswordInput({
   }, [requireReauth, revealed, requestReauth])
 
   const handleCopy = useCallback(() => {
-    copyToClipboard(value, 30000)
+    copyToClipboard(value, clearTimeoutMs)
     setCopied(true)
     setTimeout(() => setCopied(false), 2000)
-  }, [value])
+  }, [value, clearTimeoutMs])
 
   return (
     <div className={cn('space-y-1.5', className)}>
@@ -57,6 +59,10 @@ export function PasswordInput({
           value={value}
           onChange={e => onChange?.(e.target.value)}
           readOnly={readOnly}
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
           className={cn(
             'flex h-9 w-full rounded-lg border border-input bg-muted/30 px-3 py-2',
             'text-sm font-mono tracking-wider text-foreground',

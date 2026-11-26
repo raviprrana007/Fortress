@@ -1,40 +1,61 @@
 import React, { useState } from 'react'
-import { motion } from 'framer-motion'
-import { Settings, Moon, Sun, Monitor, Lock, Timer, Clipboard, Eye, Download, Fingerprint, Trash2, ChevronLeft } from 'lucide-react'
+import { Settings, Moon, Sun, Monitor, Lock, Timer, Clipboard, Eye, Download, Fingerprint, ChevronLeft, KeyRound, Copy, Trash2, AlertTriangle } from 'lucide-react'
 import { useAuthStore } from '@/store/auth.store'
 import { useUIStore } from '@/store/ui.store'
 import { isWebAuthnSupported, registerBiometric } from '@/crypto/webauthn'
+import { recordEncryptedActivity } from '@/crypto/session'
+import { scorePassword } from '@/crypto/generator'
+import { Input } from '@/components/ui/Input'
+import { Button } from '@/components/ui/Button'
 import type { UserSettings } from '@/types'
 import { cn } from '@/utils'
 
 export function SettingsPanel() {
-  const { account, updateAccount } = useAuthStore()
-  const { toast, setTheme, theme, setActivePanel } = useUIStore()
+  const { account, updateAccount, enrollWebAuthnWithPassword, changeMasterPassword } = useAuthStore()
+  const { toast, setTheme, theme, setActivePanel, requestReauth, openModal } = useUIStore()
   const [isEnrollingBiometric, setIsEnrollingBiometric] = useState(false)
+  const [biometricPassword, setBiometricPassword] = useState('')
+  const [showBiometricPrompt, setShowBiometricPrompt] = useState(false)
+
+  const [currentPwd, setCurrentPwd] = useState('')
+  const [newPwd, setNewPwd] = useState('')
+  const [confirmNewPwd, setConfirmNewPwd] = useState('')
+  const [isChangingPwd, setIsChangingPwd] = useState(false)
 
   if (!account) return null
 
   const settings = account.settings
 
-  const updateSettings = async (updates: Partial<UserSettings>) => {
+  const applySettingsUpdate = async (updates: Partial<UserSettings>) => {
     try {
       await updateAccount({ settings: { ...settings, ...updates } })
+      await recordEncryptedActivity('settings_changed')
       toast({ type: 'success', title: 'Settings saved' })
     } catch {
       toast({ type: 'error', title: 'Failed to save settings' })
     }
   }
 
-  const handleBiometricEnroll = async () => {
+  const updateSecuritySetting = (updates: Partial<UserSettings>) => {
+    requestReauth(() => {
+      void applySettingsUpdate(updates)
+    })
+  }
+
+  const handleBiometricEnrollSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
     if (!isWebAuthnSupported()) {
       toast({ type: 'error', title: 'Biometric not supported', description: 'Your device does not support biometric auth' })
       return
     }
+    const masterPwd = biometricPassword
+    setBiometricPassword('')
     setIsEnrollingBiometric(true)
     try {
-      const { credentialId } = await registerBiometric(account.id, account.displayName)
-      await updateAccount({ hasWebAuthn: true, webAuthnCredentialId: credentialId })
-      toast({ type: 'success', title: 'Biometric enrolled', description: 'You can now unlock with biometrics' })
+      const { credentialId, prfSalt, wrappingKey } = await registerBiometric(account.id, account.displayName)
+      await enrollWebAuthnWithPassword(masterPwd, credentialId, prfSalt, wrappingKey)
+      setShowBiometricPrompt(false)
+      toast({ type: 'success', title: 'Biometric enrolled', description: 'Zero-knowledge biometric unlock is ready' })
     } catch (err) {
       toast({ type: 'error', title: 'Enrollment failed', description: (err as Error).message })
     } finally {
@@ -42,11 +63,42 @@ export function SettingsPanel() {
     }
   }
 
+  const handleChangeMasterPassword = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (newPwd.length < 12) {
+      toast({ type: 'error', title: 'Password too short', description: 'Use at least 12 characters' })
+      return
+    }
+    if (scorePassword(newPwd).score < 2) {
+      toast({ type: 'error', title: 'Weak password', description: 'Choose a stronger master password' })
+      return
+    }
+    if (newPwd !== confirmNewPwd) {
+      toast({ type: 'error', title: 'Passwords do not match' })
+      return
+    }
+
+    const oldP = currentPwd
+    const nextP = newPwd
+    setCurrentPwd('')
+    setNewPwd('')
+    setConfirmNewPwd('')
+    setIsChangingPwd(true)
+    try {
+      await changeMasterPassword(oldP, nextP)
+      toast({ type: 'success', title: 'Master password updated', description: 'Vault encryption keys re-wrapped securely' })
+    } catch (err) {
+      toast({ type: 'error', title: 'Update failed', description: (err as Error).message })
+    } finally {
+      setIsChangingPwd(false)
+    }
+  }
+
   return (
     <div className="flex flex-col h-full overflow-hidden">
       <div className="px-6 py-4 border-b border-border/50 flex items-center gap-3">
-        <button 
-          onClick={() => setActivePanel('list')} 
+        <button
+          onClick={() => setActivePanel('list')}
           className="md:hidden p-2 -ml-3 mr-1 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-all"
         >
           <ChevronLeft className="h-5 w-5" />
@@ -72,7 +124,7 @@ export function SettingsPanel() {
             </div>
             <div>
               <p className="font-semibold text-foreground">{account.displayName}</p>
-              <p className="text-sm text-muted-foreground">{account.email}</p>
+              <p className="text-sm text-muted-foreground">{account.email || 'Zero-Knowledge Local Vault'}</p>
               <p className="text-xs text-muted-foreground mt-1">
                 Member since {new Date(account.createdAt).toLocaleDateString()}
               </p>
@@ -92,7 +144,11 @@ export function SettingsPanel() {
               ].map(({ value, label, icon: Icon }) => (
                 <button
                   key={value}
-                  onClick={() => { setTheme(value as 'dark' | 'light' | 'system'); updateSettings({ theme: value as 'dark' | 'light' | 'system' }) }}
+                  onClick={() => {
+                    const nextTheme = value as 'dark' | 'light' | 'system'
+                    setTheme(nextTheme)
+                    void applySettingsUpdate({ theme: nextTheme })
+                  }}
                   className={cn(
                     'flex items-center gap-2 px-4 py-2 rounded-lg border text-sm transition-all flex-1',
                     theme === value
@@ -108,18 +164,18 @@ export function SettingsPanel() {
         </Section>
 
         {/* Security */}
-        <Section title="Security">
+        <Section title="Security (Re-authentication Required)">
           <SettingRow
             icon={<Lock className="h-4 w-4" />}
             label="Auto-lock Timeout"
-            description="Lock vault after inactivity"
+            description="Lock vault after inactivity (also locks on tab hide/sleep)"
           >
             <select
               value={settings.autoLockTimeout}
-              onChange={e => updateSettings({ autoLockTimeout: parseInt(e.target.value) })}
+              onChange={e => updateSecuritySetting({ autoLockTimeout: parseInt(e.target.value, 10) })}
               className="h-8 px-2 rounded-lg border border-border/50 bg-muted/30 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
             >
-              <option value={0}>Never</option>
+              <option value={0}>Never (idle only)</option>
               <option value={1}>1 minute</option>
               <option value={5}>5 minutes</option>
               <option value={15}>15 minutes</option>
@@ -131,14 +187,15 @@ export function SettingsPanel() {
           <SettingRow
             icon={<Clipboard className="h-4 w-4" />}
             label="Clipboard Clear"
-            description="Clear clipboard after copying"
+            description="Clear clipboard after copying if unchanged"
           >
             <select
               value={settings.clipboardClearTimeout}
-              onChange={e => updateSettings({ clipboardClearTimeout: parseInt(e.target.value) })}
+              onChange={e => updateSecuritySetting({ clipboardClearTimeout: parseInt(e.target.value, 10) })}
               className="h-8 px-2 rounded-lg border border-border/50 bg-muted/30 text-sm text-foreground focus:outline-none focus:ring-1 focus:ring-primary/50"
             >
-              <option value={10}>10 seconds</option>
+              <option value={15}>15 seconds</option>
+              <option value={20}>20 seconds</option>
               <option value={30}>30 seconds</option>
               <option value={60}>1 minute</option>
               <option value={0}>Never</option>
@@ -150,7 +207,15 @@ export function SettingsPanel() {
             label="Re-auth to Reveal"
             description="Require password before showing passwords"
             checked={settings.requireReauthForReveal}
-            onChange={v => updateSettings({ requireReauthForReveal: v })}
+            onChange={v => updateSecuritySetting({ requireReauthForReveal: v })}
+          />
+
+          <SettingToggle
+            icon={<Copy className="h-4 w-4" />}
+            label="Re-auth to Copy"
+            description="Require password before copying sensitive secrets"
+            checked={settings.requireReauthForCopy}
+            onChange={v => updateSecuritySetting({ requireReauthForCopy: v })}
           />
 
           <SettingToggle
@@ -158,8 +223,49 @@ export function SettingsPanel() {
             label="Re-auth to Export"
             description="Require password before exporting vault"
             checked={settings.requireReauthForExport}
-            onChange={v => updateSettings({ requireReauthForExport: v })}
+            onChange={v => updateSecuritySetting({ requireReauthForExport: v })}
           />
+        </Section>
+
+        {/* Change Master Password */}
+        <Section title="Change Master Password">
+          <form onSubmit={handleChangeMasterPassword} autoComplete="off" className="p-4 rounded-xl bg-muted/30 border border-border/30 space-y-3">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <KeyRound className="h-4 w-4 text-primary shrink-0" />
+              <span>Re-wraps your vault DEK with a new master key without exposing raw keys.</span>
+            </div>
+            <Input
+              label="Current Master Password"
+              type="password"
+              value={currentPwd}
+              onChange={e => setCurrentPwd(e.target.value)}
+              placeholder="Enter current master password…"
+            />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <Input
+                label="New Master Password"
+                type="password"
+                value={newPwd}
+                onChange={e => setNewPwd(e.target.value)}
+                placeholder="12+ characters…"
+              />
+              <Input
+                label="Confirm New Password"
+                type="password"
+                value={confirmNewPwd}
+                onChange={e => setConfirmNewPwd(e.target.value)}
+                placeholder="Confirm new password…"
+              />
+            </div>
+            <Button
+              type="submit"
+              loading={isChangingPwd}
+              disabled={!currentPwd || !newPwd || !confirmNewPwd}
+              size="sm"
+            >
+              Update Master Password
+            </Button>
+          </form>
         </Section>
 
         {/* Biometrics */}
@@ -169,27 +275,49 @@ export function SettingsPanel() {
               <Fingerprint className={cn('h-8 w-8', account.hasWebAuthn ? 'text-emerald-400' : 'text-muted-foreground')} />
               <div>
                 <p className="text-sm font-medium text-foreground">
-                  {account.hasWebAuthn ? 'Biometric enrolled' : 'Biometric not set up'}
+                  {account.hasWebAuthn ? 'Biometric enrolled (WebAuthn PRF)' : 'Biometric not set up'}
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  {account.hasWebAuthn ? 'Use fingerprint or Face ID to unlock' : 'Use your device biometrics to unlock'}
+                  {account.hasWebAuthn ? 'Hardware-bound key wrapping enabled' : 'Requires authenticator supporting WebAuthn PRF'}
                 </p>
               </div>
             </div>
-            <button
-              onClick={handleBiometricEnroll}
-              disabled={isEnrollingBiometric || !isWebAuthnSupported()}
-              className={cn(
-                'w-full flex items-center justify-center gap-2 h-9 rounded-lg text-sm font-medium transition-all',
-                account.hasWebAuthn
-                  ? 'border border-destructive/50 text-destructive hover:bg-destructive/10'
-                  : 'bg-primary text-primary-foreground hover:bg-primary/90',
-                'disabled:opacity-50 disabled:cursor-not-allowed'
-              )}
-            >
-              <Fingerprint className="h-4 w-4" />
-              {isEnrollingBiometric ? 'Enrolling…' : account.hasWebAuthn ? 'Re-enroll Biometric' : 'Set Up Biometric'}
-            </button>
+
+            {showBiometricPrompt ? (
+              <form onSubmit={handleBiometricEnrollSubmit} autoComplete="off" className="space-y-3 pt-1">
+                <Input
+                  label="Confirm Master Password to Wrap Vault Key"
+                  type="password"
+                  value={biometricPassword}
+                  onChange={e => setBiometricPassword(e.target.value)}
+                  placeholder="Enter master password…"
+                />
+                <div className="flex gap-2">
+                  <Button type="button" variant="outline" size="sm" onClick={() => { setShowBiometricPrompt(false); setBiometricPassword('') }}>
+                    Cancel
+                  </Button>
+                  <Button type="submit" size="sm" loading={isEnrollingBiometric} disabled={!biometricPassword}>
+                    Verify & Enroll Biometric
+                  </Button>
+                </div>
+              </form>
+            ) : (
+              <button
+                onClick={() => setShowBiometricPrompt(true)}
+                disabled={isEnrollingBiometric || !isWebAuthnSupported()}
+                className={cn(
+                  'w-full flex items-center justify-center gap-2 h-9 rounded-lg text-sm font-medium transition-all',
+                  account.hasWebAuthn
+                    ? 'border border-destructive/50 text-destructive hover:bg-destructive/10'
+                    : 'bg-primary text-primary-foreground hover:bg-primary/90',
+                  'disabled:opacity-50 disabled:cursor-not-allowed'
+                )}
+              >
+                <Fingerprint className="h-4 w-4" />
+                {account.hasWebAuthn ? 'Re-enroll Biometric' : 'Set Up Biometric'}
+              </button>
+            )}
+
             {!isWebAuthnSupported() && (
               <p className="text-xs text-muted-foreground text-center">Biometric auth not available on this device</p>
             )}
@@ -205,10 +333,37 @@ export function SettingsPanel() {
                 min={8}
                 max={128}
                 value={settings.defaultGeneratorLength}
-                onChange={e => updateSettings({ defaultGeneratorLength: parseInt(e.target.value) })}
+                onChange={e => void applySettingsUpdate({ defaultGeneratorLength: parseInt(e.target.value, 10) || 20 })}
                 className="h-8 w-20 px-2 rounded-lg border border-border/50 bg-muted/30 text-sm text-foreground text-center focus:outline-none focus:ring-1 focus:ring-primary/50"
               />
             </SettingRow>
+          </div>
+        </Section>
+
+        {/* Danger Zone */}
+        <Section title="Danger Zone">
+          <div className="p-4 rounded-xl bg-destructive/5 border border-destructive/30 space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-destructive/10 text-destructive shrink-0">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="flex-1">
+                <p className="text-sm font-semibold text-foreground">Delete Account &amp; Complete Data</p>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Permanently wipe your Fortress account, all vault entries, settings, and encrypted logs from this device. Requires your master password and visual confirmation.
+                </p>
+              </div>
+            </div>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              onClick={() => openModal('delete-account')}
+              className="w-full"
+            >
+              <Trash2 className="h-4 w-4" />
+              Delete Fortress Account &amp; All Data
+            </Button>
           </div>
         </Section>
       </div>
@@ -248,6 +403,7 @@ function SettingToggle({ icon, label, description, checked, onChange }: {
   return (
     <SettingRow icon={icon} label={label} description={description}>
       <button
+        type="button"
         onClick={() => onChange(!checked)}
         className={cn(
           'relative inline-flex h-6 w-11 items-center rounded-full border transition-colors',

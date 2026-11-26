@@ -1,19 +1,19 @@
 /**
- * Auth Service — manages account creation, authentication,
- * vault initialization, session handling, and brute-force protection.
+ * Auth Service — manages account creation, restoration from backup,
+ * authentication, session handling, and brute-force protection.
+ * All password verifiers use PBKDF2-SHA512 (600,000 iterations) stored in IndexedDB.
  */
 
-import { v4 as uuidv4 } from 'uuid';
-import { hashMasterPassword, verifyMasterPassword, generateSecureToken } from '@/crypto/vault';
-import { accountRepository } from '@/db/repository';
+import { deriveAuthVerifier, verifyAuthVerifier, generateSecureToken } from '@/crypto/vault';
+import { secureChoice, DEFAULT_GENERATOR_OPTIONS } from '@/crypto/generator';
+import { accountRepository, vaultRepository, activityLogRepository, purgeAllDatabaseData } from '@/db/repository';
 import type { AuthAccount, UserSettings } from '@/types';
-import { DEFAULT_GENERATOR_OPTIONS } from '@/crypto/generator';
 
 const SESSION_KEY = 'fortress_session';
 const MAX_FAILED_ATTEMPTS = 5;
-const LOCKOUT_BASE_MS = 30_000; // 30s base, doubles each time
+const LOCKOUT_BASE_MS = 30_000;
 
-const DEFAULT_SETTINGS: UserSettings = {
+export const DEFAULT_SETTINGS: UserSettings = {
   theme: 'dark',
   autoLockTimeout: 15,
   clipboardClearTimeout: 30,
@@ -34,28 +34,64 @@ const AVATAR_COLORS = [
 // ─── Account Management ───────────────────────────────────────────────────────
 
 export async function createAccount(
-  email: string,
   displayName: string,
-  masterPassword: string
-): Promise<{ account: AuthAccount; passwordHash: string; passwordSalt: string; usedArgon2: boolean }> {
+  masterPassword: string,
+  email = '',
+  replaceExisting = false
+): Promise<AuthAccount> {
   const existing = await accountRepository.exists();
-  if (existing) throw new Error('An account already exists on this device');
+  if (existing) {
+    if (!replaceExisting) {
+      throw new Error('A vault already exists on this device. Unlock it or confirm replacement.');
+    }
+    await accountRepository.delete();
+    await vaultRepository.delete();
+    await activityLogRepository.clear();
+  }
 
-  const { hash, salt, usedArgon2 } = await hashMasterPassword(masterPassword);
+  const authVerifier = await deriveAuthVerifier(masterPassword);
 
   const account: AuthAccount = {
-    id: uuidv4(),
-    email,
-    displayName,
-    avatarColor: AVATAR_COLORS[Math.floor(Math.random() * AVATAR_COLORS.length)],
+    id: crypto.randomUUID(),
+    email: email.trim(),
+    displayName: displayName.trim(),
+    avatarColor: secureChoice(AVATAR_COLORS),
     createdAt: Date.now(),
     hasWebAuthn: false,
+    authVerifier,
     failedAttempts: 0,
     settings: DEFAULT_SETTINGS,
   };
 
   await accountRepository.save(account);
-  return { account, passwordHash: hash, passwordSalt: salt, usedArgon2 };
+  return account;
+}
+
+export async function restoreAccountFromBackup(
+  profile: { displayName: string; email: string; avatarColor?: string; createdAt?: number },
+  settings: UserSettings,
+  masterPassword: string
+): Promise<AuthAccount> {
+  await accountRepository.delete();
+  await vaultRepository.delete();
+  await activityLogRepository.clear();
+
+  const authVerifier = await deriveAuthVerifier(masterPassword);
+
+  const account: AuthAccount = {
+    id: crypto.randomUUID(),
+    email: profile.email || '',
+    displayName: profile.displayName || 'Fortress User',
+    avatarColor: profile.avatarColor || secureChoice(AVATAR_COLORS),
+    createdAt: profile.createdAt || Date.now(),
+    hasWebAuthn: false,
+    authVerifier,
+    failedAttempts: 0,
+    settings: { ...DEFAULT_SETTINGS, ...settings },
+  };
+
+  await accountRepository.save(account);
+  return account;
 }
 
 export async function getAccount(): Promise<AuthAccount | null> {
@@ -81,11 +117,11 @@ export async function recordFailedAttempt(): Promise<{ attemptsLeft: number; loc
 
   if (attempts >= MAX_FAILED_ATTEMPTS) {
     const lockoutMs = LOCKOUT_BASE_MS * Math.pow(2, attempts - MAX_FAILED_ATTEMPTS);
-    lockedUntil = Date.now() + Math.min(lockoutMs, 3_600_000); // max 1 hour
+    lockedUntil = Date.now() + Math.min(lockoutMs, 3_600_000);
   }
 
   await accountRepository.save({ ...account, failedAttempts: attempts, lockedUntil });
-  return { attemptsLeft: MAX_FAILED_ATTEMPTS - attempts, lockedUntil };
+  return { attemptsLeft: Math.max(0, MAX_FAILED_ATTEMPTS - attempts), lockedUntil };
 }
 
 export async function clearFailedAttempts(): Promise<void> {
@@ -98,7 +134,6 @@ export async function isAccountLocked(): Promise<boolean> {
   const account = await accountRepository.get();
   if (!account?.lockedUntil) return false;
   if (Date.now() > account.lockedUntil) {
-    // Auto-unlock after lockout expires
     await accountRepository.save({ ...account, lockedUntil: undefined, failedAttempts: 0 });
     return false;
   }
@@ -127,11 +162,25 @@ export function hasActiveSession(): boolean {
 
 // ─── Password Verification Wrapper ───────────────────────────────────────────
 
-export async function verifyPassword(
-  password: string,
-  storedHash: string,
-  storedSalt: string,
-  usedArgon2: boolean
-): Promise<boolean> {
-  return verifyMasterPassword(password, storedHash, storedSalt, usedArgon2);
+export async function verifyAccountPassword(password: string): Promise<boolean> {
+  const account = await accountRepository.get();
+  if (!account?.authVerifier) return false;
+  return verifyAuthVerifier(password, account.authVerifier);
+}
+
+export async function deleteAccountAndAllData(): Promise<void> {
+  await purgeAllDatabaseData();
+  // Remove any Fortress browser storage keys
+  for (let i = localStorage.length - 1; i >= 0; i--) {
+    const key = localStorage.key(i);
+    if (key && key.startsWith('fortress')) {
+      localStorage.removeItem(key);
+    }
+  }
+  for (let i = sessionStorage.length - 1; i >= 0; i--) {
+    const key = sessionStorage.key(i);
+    if (key && key.startsWith('fortress')) {
+      sessionStorage.removeItem(key);
+    }
+  }
 }
