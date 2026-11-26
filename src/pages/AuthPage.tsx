@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
-  Shield,
   Eye,
   EyeOff,
   ArrowRight,
@@ -81,14 +80,13 @@ export function AuthPage() {
           animate={{ opacity: 1, y: 0 }}
           className="text-center mb-6"
         >
-          <div
-            className="inline-flex items-center justify-center w-16 h-16 rounded-3xl mb-4 border border-white/30 backdrop-blur-2xl glow-primary"
-            style={{
-              background: 'linear-gradient(135deg, var(--primary-soft) 0%, transparent 100%)',
-              borderColor: 'var(--primary-border)',
-            }}
-          >
-            <Shield className="h-8 w-8 text-primary" />
+          <div className="inline-flex items-center justify-center mb-4">
+            <img
+              src="/pwa-192x192.png"
+              alt="Fortress Vault icon"
+              className="w-[72px] h-[72px] rounded-2xl object-contain glow-primary select-none"
+              draggable={false}
+            />
           </div>
           <div className="flex items-center justify-center gap-2 mb-1.5">
             <h1 className="text-3xl font-black gradient-text tracking-tight">
@@ -186,9 +184,12 @@ function LoadingScreen() {
   return (
     <div className="min-h-screen bg-auth-gradient flex items-center justify-center">
       <div className="flex flex-col items-center gap-4">
-        <div className="w-16 h-16 rounded-2xl bg-primary/10 border border-primary/20 flex items-center justify-center">
-          <Shield className="h-8 w-8 text-primary animate-pulse" />
-        </div>
+        <img
+          src="/pwa-192x192.png"
+          alt="Fortress Vault icon"
+          className="w-16 h-16 rounded-2xl object-contain animate-pulse select-none"
+          draggable={false}
+        />
         <p className="text-sm text-muted-foreground">Initializing secure storage…</p>
       </div>
     </div>

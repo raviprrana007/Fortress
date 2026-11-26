@@ -45,24 +45,25 @@ export default defineConfig({
     devCspRelaxPlugin(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['favicon.ico', 'vault-icon.svg', 'delete-vault-confirm.svg'],
+      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png', 'delete-vault-confirm.svg'],
       manifest: {
         name: 'Fortress — Password Manager',
         short_name: 'Fortress',
         description: 'Enterprise-grade encrypted password manager with zero-knowledge architecture',
-        theme_color: '#0f172a',
-        background_color: '#0f172a',
+        theme_color: '#0b081c',
+        background_color: '#0b081c',
         display: 'standalone',
-        orientation: 'portrait',
+        orientation: 'any',
         scope: '/',
         start_url: '/',
         icons: [
-          { src: 'pwa-192x192.png', sizes: '192x192', type: 'image/png' },
-          { src: 'pwa-512x512.png', sizes: '512x512', type: 'image/png' },
+          { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+          { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,svg}'],
+        globPatterns: ['**/*.{js,css,html,ico,svg,png}'],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
